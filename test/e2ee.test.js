@@ -13,6 +13,7 @@ const { VALID_EVENTS } = require('../src/events');
 const cryptoUtils = require('../src/e2ee/crypto');
 const signal = require('../src/e2ee/signal');
 const proto = require('../src/e2ee/proto');
+const binary = require('../src/e2ee/binary');
 const e2eeClient = require('../src/e2ee/client');
 const { WebSocketServer } = require('ws');
 const createWebSocketStream = require('../src/e2ee/websocket');
@@ -167,7 +168,7 @@ test('E2EE prekey replenishment reuses the current signed prekey when rotation i
     assert.equal(store.signedPreKey.priv, originalSignedPreKey.priv);
     assert.equal(store.uploadedSignedPreKeyId, originalSignedPreKey.id);
     assert.equal(result.signedPreKeyId, originalSignedPreKey.id);
-    assert.ok(uploadedIQ.content.some((node) => node.tag === 'skey'));
+    assert.ok(uploadedIQ.content.some((node) => Buffer.isBuffer(node) && binary.unmarshal(node).tag === 'skey'));
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
