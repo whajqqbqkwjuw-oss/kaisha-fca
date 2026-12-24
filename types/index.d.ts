@@ -127,6 +127,7 @@ export interface MessageEvent {
   isGroup:          boolean;
   attachments:      unknown[];
   replyToMessageID: string | null;
+  isE2EE?: boolean;
 }
 export interface ReactionEvent {
   type: 'message:react';
