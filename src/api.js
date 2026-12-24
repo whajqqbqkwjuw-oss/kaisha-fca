@@ -267,7 +267,7 @@ function createAPI(session, httpClient, logger) {
       },
     });
     const body = buildFormBody(session, {
-      av: session.data.pageID || session.data.userID,
+      av: session.data.pageID,
       queries,
     });
     const res = await httpClient.post(
