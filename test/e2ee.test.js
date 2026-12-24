@@ -12,6 +12,8 @@ const { loadConfig } = require('../src/config');
 const { VALID_EVENTS } = require('../src/events');
 const cryptoUtils = require('../src/e2ee/crypto');
 const signal = require('../src/e2ee/signal');
+const proto = require('../src/e2ee/proto');
+const e2eeClient = require('../src/e2ee/client');
 
 function makeSession() {
   return createSession({
@@ -142,6 +144,109 @@ test('XEdDSA signatures verify and reject tampered messages', () => {
   const signature = cryptoUtils.xeddsaSign(key.priv, message);
   assert.equal(cryptoUtils.xeddsaVerify(key.pub, message, signature), true);
   assert.equal(cryptoUtils.xeddsaVerify(key.pub, Buffer.from('tampered'), signature), false);
+});
+
+
+function messageKey(id, fromMe) {
+  return new proto.ProtoWriter()
+    .string(1, '100@msgr')
+    .varint(2, fromMe)
+    .string(3, id)
+    .build();
+}
+
+function consumerApp(content) {
+  const consumerPayload = new proto.ProtoWriter().bytes(1, content).build();
+  return new proto.ProtoWriter().bytes(1, consumerPayload).build();
+}
+
+function transportFor(app) {
+  const application = e2eeClient.encodeMessageApplication(app);
+  return e2eeClient.encodeMessageTransport({ messageApp: application.messageApp });
+}
+
+function decodeConsumer(app) {
+  return e2eeClient.decodeConsumerText(transportFor(app));
+}
+
+test('E2EE consumer decoder parses text, reactions, edits, and revokes', () => {
+  const text = new proto.ProtoWriter().string(1, 'decrypted text').build();
+  const textContent = new proto.ProtoWriter().bytes(1, text).build();
+  assert.equal(decodeConsumer(consumerApp(textContent)).text, 'decrypted text');
+
+  const targetID = '1234567890123';
+  const reaction = new proto.ProtoWriter()
+    .bytes(1, messageKey(targetID, 1))
+    .string(2, 'like')
+    .uint64(4, 1234)
+    .build();
+  const reactionContent = new proto.ProtoWriter().bytes(16, reaction).build();
+  const decodedReaction = decodeConsumer(consumerApp(reactionContent));
+  assert.equal(decodedReaction.kind, 'reaction');
+  assert.equal(decodedReaction.reaction.targetMessageID, targetID);
+  assert.equal(decodedReaction.reaction.text, 'like');
+
+  const editedText = new proto.ProtoWriter().string(1, 'updated').build();
+  const edit = new proto.ProtoWriter()
+    .bytes(1, messageKey(targetID, 1))
+    .bytes(2, editedText)
+    .uint64(3, 5678)
+    .build();
+  const editContent = new proto.ProtoWriter().bytes(19, edit).build();
+  const decodedEdit = decodeConsumer(consumerApp(editContent));
+  assert.equal(decodedEdit.kind, 'edit');
+  assert.equal(decodedEdit.edit.text, 'updated');
+
+  const revokeKey = new proto.ProtoWriter().varint(2, 1).string(3, targetID).build();
+  const x4 = new proto.ProtoWriter().bytes(1, revokeKey).build();
+  const x3 = new proto.ProtoWriter().bytes(1, x4).build();
+  const x2 = new proto.ProtoWriter().bytes(2, x3).build();
+  const x1 = new proto.ProtoWriter().bytes(1, x2).build();
+  const payloadSubProtocol = new proto.ProtoWriter().bytes(1, x1).build();
+  const appPayload = new proto.ProtoWriter().bytes(4, payloadSubProtocol).build();
+  const messageApp = new proto.ProtoWriter().bytes(1, appPayload).build();
+  const decodedRevoke = e2eeClient.decodeConsumerText(
+    e2eeClient.encodeMessageTransport({ messageApp })
+  );
+  assert.equal(decodedRevoke.kind, 'revoke');
+  assert.equal(decodedRevoke.revoke.targetMessageID, targetID);
+});
+
+test('E2EE event mapper creates normalized reaction, edit, and unsend events', () => {
+  const client = new e2eeClient.E2EEClient({
+    userID: '200',
+    globalOptions: { listenEvents: true },
+  }, {});
+  client.store = {
+    history: {
+      '100': [{ messageID: 'target', threadID: '100', senderID: '100', timestamp: 123, body: 'old body' }],
+    },
+    save() {},
+  };
+
+  const reaction = client.buildE2EEEvent({
+    kind: 'reaction',
+    reaction: { targetMessageID: 'target', text: 'like', timestamp: 1 },
+  }, '100', '100');
+  assert.equal(reaction.type, 'message_reaction');
+  assert.equal(reaction.messageID, 'target');
+  assert.equal(reaction.reaction, 'like');
+
+  const edit = client.buildE2EEEvent({
+    kind: 'edit',
+    edit: { targetMessageID: 'target', text: 'new body', timestamp: 999 },
+  }, '100', '100');
+  assert.equal(edit.type, 'message_edit');
+  assert.equal(edit.body, 'new body');
+  assert.equal(edit.previousBody, 'old body');
+  assert.equal(client.store.history['100'][0].body, 'new body');
+
+  const unsend = client.buildE2EEEvent({
+    kind: 'revoke',
+    revoke: { targetMessageID: 'target' },
+  }, '100', '100');
+  assert.equal(unsend.type, 'message_unsend');
+  assert.equal(unsend.messageID, 'target');
 });
 
 test('E2EE public event names are registered', () => {
