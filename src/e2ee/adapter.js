@@ -92,12 +92,35 @@ function createE2EEAdapter({ session, httpClient, logger, devicePath, selfListen
       if (response.status !== 200) {
         throw new Error('E2EE GraphQL request failed with HTTP ' + response.status);
       }
-      const raw = String(response.data).replace(/^for\s*\(;;\);/, '');
-      try {
-        return JSON.parse(raw);
-      } catch (error) {
-        throw new Error('E2EE GraphQL response was invalid JSON', { cause: error });
+      const data = response.data;
+      if (data && typeof data === 'object' && !Buffer.isBuffer(data)) {
+        return data;
       }
+
+      const raw = (Buffer.isBuffer(data) ? data.toString('utf8') : String(data ?? ''))
+        .replace(/^\uFEFF/, '')
+        .replace(/^for\s*\(;;\);\s*/, '')
+        .trim();
+      const candidates = [raw];
+      const firstJsonLine = raw.split(/\r?\n/).find((line) => /^[\[{]/.test(line.trim()));
+      if (firstJsonLine && firstJsonLine !== raw) candidates.push(firstJsonLine);
+
+      for (const candidate of candidates) {
+        try {
+          const parsed = JSON.parse(candidate);
+          if (parsed && typeof parsed === 'object') return parsed;
+        } catch {
+          // Try the next supported Facebook response representation.
+        }
+      }
+
+      const contentType = response.headers?.['content-type'] || 'unknown';
+      const responseType = Buffer.isBuffer(data) ? 'buffer' : typeof data;
+      throw new Error(
+        'E2EE GraphQL response was not valid JSON ' +
+        '(HTTP ' + response.status + ', content-type ' + contentType +
+        ', response-type ' + responseType + '). Check Facebook session tokens and GraphQL response format.'
+      );
     },
 
     async request(options) {
