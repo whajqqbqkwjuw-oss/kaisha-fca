@@ -9,7 +9,7 @@ function normalizeCookieRecord(c, fallbackUrl) {
   const supplied=typeof c.domain==='string'&&c.domain;
   const domain=supplied?c.domain.toLowerCase().replace(/^\./,''):(u?u.hostname.toLowerCase():'');
   if(!domain) return null;
-  return {name,value:c.value,domain,hostOnly:c.hostOnly===undefined?!String(c.domain||'').startsWith('.'):Boolean(c.hostOnly),path:typeof c.path==='string'&&c.path.startsWith('/')?c.path:(u?defaultPath(u.pathname):'/'),secure:Boolean(c.secure),httpOnly:Boolean(c.httpOnly),expires:Number.isFinite(Number(c.expires))?Number(c.expires):(c.expirationDate?Number(c.expirationDate)*1000:null),sameSite:c.sameSite||null};
+  return {name,value:c.value,domain,hostOnly:c.hostOnly===undefined?!String(c.domain||'').startsWith('.'):Boolean(c.hostOnly),path:typeof c.path==='string'&&c.path.startsWith('/')?c.path:(u?defaultPath(u.pathname):'/'),secure:Boolean(c.secure),httpOnly:Boolean(c.httpOnly),expires:c.expires!==null&&c.expires!==undefined&&Number.isFinite(Number(c.expires))?Number(c.expires):(c.expirationDate?Number(c.expirationDate)*1000:null),sameSite:c.sameSite||null};
 }
 function parseSetCookie(header, requestUrl) {
   const parts=String(header).split(';'), first=parts.shift().trim(), i=first.indexOf('=');
