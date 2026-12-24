@@ -26,7 +26,7 @@ const WebSocket = require('ws');
 const crypto = require('crypto');
 const dns = require('dns');
 const { sleep, randomInt } = require('./utils');
-const { cookieHeader } = require('./cookies');
+const { cookieHeaderWithFallback } = require('./cookies');
 
 const MQTT_HOST = 'wss://edge-chat.facebook.com/chat';
 const MQTT_ORIGIN = 'https://www.facebook.com';
@@ -536,6 +536,12 @@ function createMqttManager(
   {
     maxReconnectAttempts = 10,
     reconnectBaseDelay   = 2_000,
+    /*
+     * Socket factory.  Defaults to the real `ws` client; tests inject a fake
+     * WebSocket so framing, reconnection and subscription restoration can be
+     * exercised without opening a network connection.
+     */
+    createSocket         = (url, options) => new WebSocket(url, options),
   } = {}
 ) {
   /*
@@ -1010,12 +1016,14 @@ function createMqttManager(
         ? session.data.cookies
         : {};
 
-    const cookieString = Array.isArray(session?.data?.cookieDetails) && session.data.cookieDetails.length > 0
-      ? cookieHeader(session.data.cookieDetails, MQTT_HOST)
-      : Object.entries(cookies)
-          .filter(([, value]) => value !== undefined && value !== null)
-          .map(([key, value]) => `${key}=${String(value)}`)
-          .join('; ');
+    // Scoped records when available, plus any session cookie that has no record
+    // (an appstate entry exported without a domain) so the broker always receives
+    // the complete session.
+    const cookieString = cookieHeaderWithFallback(
+      Array.isArray(session?.data?.cookieDetails) ? session.data.cookieDetails : [],
+      cookies,
+      MQTT_HOST
+    );
 
     /*
      * sid = random session number (matches `s` in username JSON)
@@ -1039,7 +1047,7 @@ function createMqttManager(
     logger.debug(`Messenger MQTT client ID: ${clientGUID}`);
     logger.debug(`Attempting WebSocket connection to ${mqttUrl}`);
 
-    const socket = new WebSocket(mqttUrl, {
+    const socket = createSocket(mqttUrl, {
       headers: {
         Cookie:          cookieString,
         Origin:          MQTT_ORIGIN,
@@ -1106,6 +1114,18 @@ function createMqttManager(
       (session && session.data && session.data.clientID)
         ? String(session.data.clientID)
         : generateClientID();
+
+    /*
+     * Never leave a previous socket owned by this manager: replacing `ws`
+     * without closing the old one leaks a connection and its listeners.
+     */
+    const previous = ws;
+    ws = null;
+    if (previous && (previous.readyState === WebSocket.OPEN || previous.readyState === WebSocket.CONNECTING)) {
+      try {
+        previous.close(MQTT_CLOSE_CODE_NORMAL, 'Replaced by a new connection');
+      } catch { /**/ }
+    }
 
     let socket;
 

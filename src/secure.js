@@ -92,8 +92,18 @@ function atomicWrite(filePath, data) {
   const resolved = path.resolve(filePath);
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
   const tmp = `${resolved}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmp, data);
-  fs.renameSync(tmp, resolved);
+  try {
+    // Session backups and credential vaults must not be readable by other local
+    // users, even though their contents are encrypted.
+    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    fs.renameSync(tmp, resolved);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* the temporary file may not exist */ }
+    throw err;
+  }
+  try {
+    fs.chmodSync(resolved, 0o600);
+  } catch { /* best effort: not supported on every platform/filesystem */ }
 }
 
 /**

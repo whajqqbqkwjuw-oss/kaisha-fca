@@ -14,9 +14,9 @@
  */
 
 const axios = require('axios');
-const { serializeCookies, parseCookies, sleep, exponentialBackoff } = require('./utils');
+const { sleep, exponentialBackoff } = require('./utils');
 const { NetworkError } = require('./errors');
-const { parseSetCookie, cookieHeader, normalizeCookieRecord } = require('./cookies');
+const { parseSetCookie, cookieHeaderWithFallback, normalizeCookieRecord } = require('./cookies');
 
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
@@ -104,9 +104,13 @@ function createHttpClient({
    * @returns {Promise<import('axios').AxiosResponse>}
    */
   async function request(config) {
-    const cookieStr = legacyCookieMode
-      ? serializeCookies(jar)
-      : (records.length ? cookieHeader(records, config.url) : '');
+    // Scoped records plus any jar cookie that has no record: a session cookie
+    // dropped for lack of a domain would make the request unauthenticated.
+    const cookieStr = cookieHeaderWithFallback(
+      legacyCookieMode ? [] : records,
+      jar,
+      config.url
+    );
     const headers   = {
       ...BASE_HEADERS,
       'user-agent': userAgent,

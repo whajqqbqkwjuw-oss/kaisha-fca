@@ -28,6 +28,34 @@ Versioning: [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+#### Lifecycle, security and event delivery
+- `listen()` is idempotent: a second call returns the attempt already in flight
+  instead of opening a second broker connection, replacing the manager callbacks
+  and leaving the first promise unsettled. `disconnect()` clears the attempt so
+  an explicit restart still reconnects.
+- `mqttManager.connect()` closes a socket it replaces instead of leaking it, and
+  frames from a replaced socket are ignored.
+- Session files, encrypted secure storage, credential vaults and session backups
+  are written owner-only (`0600`), and an existing world-readable file is
+  tightened on the next save. Session files hold live cookies in plain text.
+- A session cookie that has no domain-scoped record (an AppState entry exported
+  without `domain`) is still sent: previously such cookies were silently dropped
+  from the MQTT CONNECT and GraphQL `Cookie` headers, which makes the request
+  unauthenticated. Cookies that do have a record keep their scoping.
+- `KaishaEventEmitter` no longer recurses into a stack overflow when an `error`
+  listener throws, no longer leaks an async listener's rejection as an
+  unhandled rejection (which terminates the process by default), and reports
+  which listener failed, including the original error when the failure is on the
+  `error` channel.
+- `RetryManager` re-throws a permanent failure unchanged instead of wrapping it
+  in a `NetworkError` that claims retries were exhausted, and reports the number
+  of attempts that actually ran. The request manager no longer retries permanent
+  failures: a 4xx response (expired session, bad parameters, missing permission)
+  is surfaced immediately, while transport errors and 5xx are still retried.
+- `npm run test:unit` derives its file list from `test/` rather than a
+  hand-maintained list, so a new test file can no longer be skipped in CI;
+  `scripts/check-syntax.js` also validates `scripts/` and `examples/`.
+
 #### Prekey synchronization
 - Every upload now carries a **full one-time batch**, including an upload that
   only exists to publish the signed prekey. The previous behaviour uploaded a

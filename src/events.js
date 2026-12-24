@@ -39,6 +39,8 @@ class KaishaEventEmitter {
     this._on   = new Map();
     /** @type {Map<string, Set<Function>>} */
     this._once = new Map();
+    /** @type {boolean} guards re-entrant error reporting */
+    this._reportingError = false;
   }
 
   /**
@@ -95,22 +97,37 @@ class KaishaEventEmitter {
   emit(event, ...args) {
     let invoked = false;
 
+    /**
+     * Invokes one listener. A returned promise is observed as well: an async
+     * listener that rejects must never surface as an unhandled rejection, which
+     * would terminate the process by default.
+     *
+     * @param {Function} fn
+     */
+    const invoke = (fn) => {
+      // Counted before the call: a listener that throws was still invoked, and
+      // emit() reports whether listeners ran, not whether they succeeded.
+      invoked = true;
+      try {
+        const result = fn(...args);
+        if (result && typeof result.then === 'function') {
+          result.then(undefined, (err) => this._handleListenerError(err, event, args[0]));
+        }
+      } catch (err) {
+        this._handleListenerError(err, event, args[0]);
+      }
+    };
+
     const persistent = this._on.get(event);
     if (persistent) {
-      for (const fn of persistent) {
-        try   { fn(...args); invoked = true; }
-        catch (err) { this._handleListenerError(err); }
-      }
+      for (const fn of [...persistent]) invoke(fn);
     }
 
     const once = this._once.get(event);
     if (once) {
       const fns = [...once];
       once.clear();
-      for (const fn of fns) {
-        try   { fn(...args); invoked = true; }
-        catch (err) { this._handleListenerError(err); }
-      }
+      for (const fn of fns) invoke(fn);
     }
 
     return invoked;
@@ -163,12 +180,48 @@ class KaishaEventEmitter {
     }
   }
 
-  /** @private */
-  _handleListenerError(err) {
-    if (this._on.has('error') || this._once.has('error')) {
+  /**
+   * Reports a listener failure without ever recursing or throwing.
+   *
+   * A failing `'error'` listener used to re-enter this method until the stack
+   * overflowed; a failure while reporting is now written to stderr instead, and
+   * the `'error'` event itself can never loop back into another `'error'`.
+   *
+   * @private
+   * @param {unknown} err
+   * @param {string}  [event]     - event whose listener failed
+   * @param {unknown} [payload]   - the failed event's argument (an Error on 'error')
+   */
+  _handleListenerError(err, event, payload) {
+    const describe = () => {
+      const where = event ? ` in "${event}" listener` : '';
+      const original = event === 'error' && payload && payload.message
+        ? ` (original error: ${payload.message})`
+        : '';
+      return `[KaishaEventEmitter] Unhandled listener error${where}: ${err && err.message ? err.message : err}${original}\n`;
+    };
+
+    // Already reporting, or the error channel itself failed: never re-enter.
+    if (this._reportingError || event === 'error') {
+      process.stderr.write(describe());
+      return;
+    }
+
+    const hasErrorListener =
+      (this._on.get('error')?.size ?? 0) > 0 || (this._once.get('error')?.size ?? 0) > 0;
+
+    if (!hasErrorListener) {
+      process.stderr.write(describe());
+      return;
+    }
+
+    this._reportingError = true;
+    try {
       this.emit('error', err);
-    } else {
-      process.stderr.write(`[KaishaEventEmitter] Unhandled listener error: ${err?.message ?? err}\n`);
+    } catch {
+      process.stderr.write(describe());
+    } finally {
+      this._reportingError = false;
     }
   }
 }

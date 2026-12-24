@@ -153,6 +153,10 @@ async function login(credentials, configOverrides = {}) {
   let e2eeConnectPromise = null;
   let e2eeReconnectTimer = null;
   let shuttingDown = false;
+  // The single in-flight (or already settled) listen() attempt. Sharing it makes
+  // listen() idempotent: a second call must not open a second broker connection,
+  // replace the manager callbacks and leave the first promise unsettled.
+  let listenPromise = null;
 
   rawAPI.sendE2EEMessage = async (threadID, message) => {
     if (!e2eeAdapter) throw new Error('E2EE support is disabled by config.e2eeEnabled');
@@ -414,8 +418,10 @@ async function login(credentials, configOverrides = {}) {
 
   /** @returns {Promise<void>} */
   function listen() {
+    if (listenPromise) return listenPromise;
+
     shuttingDown = false;
-    return new Promise((resolve, reject) => {
+    listenPromise = new Promise((resolve, reject) => {
       let settled = false;
 
       const finishIfReady = () => {
@@ -491,10 +497,20 @@ async function login(credentials, configOverrides = {}) {
         }
       });
     });
+
+    // A failed attempt must be retryable; a successful one stays settled so a
+    // later listen() observes the same state instead of reconnecting behind the
+    // caller's back. disconnect() clears it to allow an explicit restart.
+    listenPromise.catch(() => {
+      listenPromise = null;
+    });
+
+    return listenPromise;
   }
 
   function disconnect() {
     shuttingDown = true;
+    listenPromise = null;
     if (e2eeReconnectTimer) clearTimeout(e2eeReconnectTimer);
     e2eeReconnectTimer = null;
     e2eeReconnectAttempt = 0;
