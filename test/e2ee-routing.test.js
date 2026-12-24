@@ -138,6 +138,55 @@ test('an incoming prekey message is decrypted and emitted as an encrypted messag
   }
 });
 
+test('an incoming group E2EE message preserves its group JID and isGroup flag', () => {
+  const harness = makeHarness();
+  try {
+    const { client, sender, events } = harness;
+    const encrypted = signal.encrypt(sender, '200.0@msgr', textPayload('hello group'));
+    const node = messageNode('group-msg-1', '100-200@group.facebook.com', 'pkmsg', encrypted.ciphertext);
+    node.attrs.participant = '100.0@msgr';
+
+    client.handleEncryptedMessage(node);
+
+    assert.equal(events.length, 1);
+    assert.equal(events[0].type, 'message');
+    assert.equal(events[0].body, 'hello group');
+    assert.equal(events[0].threadID, '100-200');
+    assert.equal(events[0].senderID, '100');
+    assert.equal(events[0].isGroup, true);
+    assert.equal(events[0].isE2EE, true);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('group E2EE reaction, edit, and unsend events are marked as group events', () => {
+  const harness = makeHarness();
+  try {
+    const { client } = harness;
+    const chatJid = '100-200@group.facebook.com';
+
+    const reaction = client.buildE2EEEvent({
+      kind: 'reaction',
+      reaction: { targetMessageID: 'group-msg-1', text: 'like' },
+    }, '100-200', '100', chatJid);
+    const edit = client.buildE2EEEvent({
+      kind: 'edit',
+      edit: { targetMessageID: 'group-msg-1', text: 'updated' },
+    }, '100-200', '100', chatJid);
+    const unsend = client.buildE2EEEvent({
+      kind: 'revoke',
+      revoke: { targetMessageID: 'group-msg-1' },
+    }, '100-200', '100', chatJid);
+
+    assert.equal(reaction.isGroup, true);
+    assert.equal(edit.isGroup, true);
+    assert.equal(unsend.isGroup, true);
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test('a plaintext frame is never reported as a decrypted message', () => {
   const harness = makeHarness();
   try {
