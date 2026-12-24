@@ -167,6 +167,63 @@ test('E2EE prekey upload rejects a server IQ error instead of reporting success'
   }
 });
 
+test('E2EE signed-prekey synchronization runs even when the one-time-prekey pool is healthy', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-e2ee-signed-sync-'));
+  try {
+    const store = DeviceStore.fromFile(path.join(directory, 'e2ee_device.json'));
+    const client = new e2eeClient.E2EEClient({ globalOptions: {} }, {});
+    client.store = store;
+    client.getServerPreKeyCount = async () => 60;
+    const uploads = [];
+    client.uploadPreKeys = async (count) => {
+      uploads.push(count);
+      store.uploadedSignedPreKeyId = store.signedPreKey.id;
+      store.save();
+      return { uploaded: count, signedPreKeyId: store.signedPreKey.id, serverPreKeyCount: 60 };
+    };
+
+    await client.syncPreKeys();
+    assert.deepEqual(uploads, [0]);
+    assert.equal(store.uploadedSignedPreKeyId, store.signedPreKey.id);
+
+    await client.syncPreKeys();
+    assert.deepEqual(uploads, [0]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('E2EE signed-prekey synchronization deduplicates concurrent requests', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-e2ee-signed-sync-race-'));
+  try {
+    const store = DeviceStore.fromFile(path.join(directory, 'e2ee_device.json'));
+    const client = new e2eeClient.E2EEClient({ globalOptions: {} }, {});
+    client.store = store;
+    client.getServerPreKeyCount = async () => 60;
+    let uploads = 0;
+    let releaseUpload;
+    client.uploadPreKeys = () => {
+      uploads += 1;
+      return new Promise((resolve) => {
+        releaseUpload = () => {
+          store.uploadedSignedPreKeyId = store.signedPreKey.id;
+          resolve({ signedPreKeyId: store.signedPreKey.id });
+        };
+      });
+    };
+
+    const first = client.syncPreKeys();
+    const second = client.syncPreKeys();
+    assert.equal(first, second);
+    await Promise.resolve();
+    assert.equal(uploads, 1);
+    releaseUpload();
+    await Promise.all([first, second]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('E2EE configuration defaults to enabled with a private device file path', () => {
   const config = loadConfig({ health: { enabled: false } });
   assert.equal(config.e2eeEnabled, true);
