@@ -26,7 +26,7 @@ function parseSetCookie(header, requestUrl) {
 }
 function selectCookies(records,targetUrl,now=Date.now()){
  const u=new URL(targetUrl),host=u.hostname.toLowerCase(),path=u.pathname||'/';
- return (Array.isArray(records)?records:[]).map(c=>normalizeCookieRecord(c)).filter(c=>c&&(c.hostOnly?host===c.domain:(host===c.domain||host.endsWith('.'+c.domain)))&&(path===c.path||(path.startsWith(c.path)&&(c.path.endsWith('/')||path[c.path.length]==='/')))&&(!c.secure||u.protocol==='https:')&&(c.expires===null||c.expires>now)).sort((a,b)=>b.path.length-a.path.length);
+ return (Array.isArray(records)?records:[]).map(c=>normalizeCookieRecord(c)).filter(c=>c&&(c.hostOnly?host===c.domain:(host===c.domain||host.endsWith('.'+c.domain)))&&(path===c.path||(path.startsWith(c.path)&&(c.path.endsWith('/')||path[c.path.length]==='/')))&&(!c.secure||u.protocol==='https:'||u.protocol==='wss:')&&(c.expires===null||c.expires>now)).sort((a,b)=>b.path.length-a.path.length);
 }
 function cookieHeader(records,targetUrl){return selectCookies(records,targetUrl).map(c=>c.name+'='+c.value).join('; ');}
 module.exports={normalizeCookieRecord,parseSetCookie,selectCookies,cookieHeader};
