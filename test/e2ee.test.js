@@ -168,7 +168,7 @@ test('E2EE prekey replenishment reuses the current signed prekey when rotation i
     assert.equal(store.signedPreKey.priv, originalSignedPreKey.priv);
     assert.equal(store.uploadedSignedPreKeyId, originalSignedPreKey.id);
     assert.equal(result.signedPreKeyId, originalSignedPreKey.id);
-    assert.ok(uploadedIQ.content.some((node) => Buffer.isBuffer(node) && binary.unmarshal(node).tag === 'skey'));
+    assert.ok(uploadedIQ.content.some((node) => Buffer.isBuffer(node) && binary.unmarshal(Buffer.concat([Buffer.from([0]), node])).tag === 'skey'));
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
