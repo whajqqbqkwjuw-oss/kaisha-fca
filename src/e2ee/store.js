@@ -163,6 +163,7 @@ DeviceStore.prototype.save = function() {
     backup: this.backup
   };
   fs.writeFileSync(this.path, JSON.stringify(data, null, 2), { mode: 384 });
+  fs.chmodSync(this.path, 384);
 };
 
 DeviceStore.prototype.load = function(data) {
