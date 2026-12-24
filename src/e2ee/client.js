@@ -949,6 +949,7 @@ E2EEClient.prototype.handleEncryptedMessage = function(node) {
     var attachments = payload.kind === "media" ? [buildAttachment(payload.media)] : [];
     var message = {
       type: "message",
+      isE2EE: true,
       attachments: attachments,
       body: body,
       isGroup: false,
