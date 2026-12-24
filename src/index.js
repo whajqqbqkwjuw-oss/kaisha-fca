@@ -136,7 +136,6 @@ async function login(credentials, configOverrides = {}) {
   const emitter = new KaishaEventEmitter();
   const pluginSystem = createPluginSystem(logger.child('Plugins'));
   const rawAPI = createAPI(session, httpClient, logger.child('API'));
-  const api = pluginSystem.wrapAPI(rawAPI);
 
   const mqttManager = createMqttManager(session, logger.child('MQTT'), {
     maxReconnectAttempts: cfg.maxReconnectAttempts,
@@ -154,6 +153,30 @@ async function login(credentials, configOverrides = {}) {
   let e2eeConnectPromise = null;
   let e2eeReconnectTimer = null;
   let shuttingDown = false;
+
+  rawAPI.sendE2EEMessage = async (threadID, message) => {
+    if (!e2eeAdapter) throw new Error('E2EE support is disabled by config.e2eeEnabled');
+    await connectE2EE();
+    return new Promise((resolve, reject) => {
+      e2eeAdapter.client.sendText(threadID, message, (err, info) => {
+        if (err) {
+          reject(err instanceof Error ? err : new Error(err.error || String(err)));
+          return;
+        }
+        resolve({ messageID: info && info.messageID ? String(info.messageID) : null });
+      });
+    });
+  };
+
+  const sendMessageWithoutE2EE = rawAPI.sendMessage.bind(rawAPI);
+  rawAPI.sendMessage = async (threadID, message) => {
+    if (e2eeAdapter && e2eeAdapter.client.isKnownE2EEThread(threadID)) {
+      return rawAPI.sendE2EEMessage(threadID, message);
+    }
+    return sendMessageWithoutE2EE(threadID, message);
+  };
+
+  const api = pluginSystem.wrapAPI(rawAPI);
 
   function forwardE2EEEvent(err, event) {
     if (err) {
