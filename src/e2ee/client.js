@@ -789,10 +789,10 @@ E2EEClient.prototype.getServerPreKeyCount = function() {
   );
 };
 
-E2EEClient.prototype.uploadPreKeys = function(count) {
+E2EEClient.prototype.uploadPreKeys = function(count, rotateSignedPreKey) {
   var self = this;
   var preKeys = this.store.generatePreKeys(count);
-  var signed = this.store.rotateSignedPreKey();
+  var signed = rotateSignedPreKey === false ? this.store.signedPreKey : this.store.rotateSignedPreKey();
   var iq = encodePreKeyUpload(
     this.nextId("pk-"),
     this.store.registrationId,
@@ -834,10 +834,10 @@ E2EEClient.prototype.syncPreKeys = function() {
       // A signed prekey must be published even when the one-time-prekey pool
       // is healthy. Upload one one-time key so the request retains the
       // established non-empty list structure without replenishing the pool.
-      return self.uploadPreKeys(count < MIN_PREKEY_COUNT ? PREKEY_UPLOAD_COUNT : 1);
+      return self.uploadPreKeys(count < MIN_PREKEY_COUNT ? PREKEY_UPLOAD_COUNT : 1, false);
     }
     if (count < MIN_PREKEY_COUNT) {
-      return self.uploadPreKeys(PREKEY_UPLOAD_COUNT);
+      return self.uploadPreKeys(PREKEY_UPLOAD_COUNT, false);
     }
     return null;
   }).catch(function(err) {
