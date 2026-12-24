@@ -67,7 +67,7 @@ function createHttpClient({
 } = {}) {
   const jar = Object.assign(Object.create(null), cookies);
   const records = (Array.isArray(cookieDetails) ? cookieDetails : []).map((c) => normalizeCookieRecord(c)).filter(Boolean);
-  const legacyCookieMode = records.length === 0 && Object.keys(jar).length > 0;
+  let legacyCookieMode = records.length === 0 && Object.keys(jar).length > 0;
 
   const instance = axios.create({
     timeout,
@@ -162,10 +162,11 @@ function createHttpClient({
   /** @returns {Record<string,string>} */
   const getCookies = () => Object.assign(Object.create(null), jar);
   const getCookieRecords = () => records.map((record) => ({ ...record }));
-  const setCookies = (c) => Object.assign(jar, c);
+  const setCookies = (c) => { Object.assign(jar, c); legacyCookieMode = records.length === 0 && Object.keys(jar).length > 0; };
   const setCookieRecords = (values) => {
     if (!Array.isArray(values)) throw new TypeError('cookie records must be an array');
     records.splice(0, records.length, ...values.map((item) => normalizeCookieRecord(item)).filter(Boolean));
+    legacyCookieMode = false;
     for (const record of records) jar[record.name] = record.value;
   };
 
