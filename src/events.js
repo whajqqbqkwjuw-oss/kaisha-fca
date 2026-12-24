@@ -15,6 +15,7 @@
 /** @type {ReadonlySet<string>} */
 const VALID_EVENTS = new Set([
   'message',        'message:unsend', 'message:react',  'message:reply',
+  'message:edit',   'e2ee:connected', 'e2ee:error',
   'connected',      'disconnected',   'reconnecting',   'error',          'ready',
   'typing',         'message:seen',
   'participant:join','participant:leave',

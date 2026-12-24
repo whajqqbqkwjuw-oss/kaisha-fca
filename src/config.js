@@ -15,6 +15,7 @@
  *   creating a dummy config.
  */
 
+const path = require('node:path');
 const { deepMerge } = require('./utils');
 const { ConfigurationError } = require('./errors');
 
@@ -42,6 +43,8 @@ const { ConfigurationError } = require('./errors');
  * @property {string|undefined} userAgent
  * @property {boolean}      autoRead
  * @property {boolean}      autoSeen
+ * @property {boolean}      e2eeEnabled
+ * @property {string}       e2eeDevicePath
  * @property {HealthConfig} health
  */
 
@@ -56,6 +59,8 @@ const DEFAULTS = Object.freeze({
   userAgent:            undefined,
   autoRead:             false,
   autoSeen:             false,
+  e2eeEnabled:          true,
+  e2eeDevicePath:       process.env.KAISHA_E2EE_DEVICE_PATH || path.join(process.cwd(), '.kaisha', 'e2ee_device.json'),
   health: Object.freeze({
     enabled:             true,
     intervalMs:          30_000,
@@ -117,6 +122,12 @@ function loadConfig(overrides = {}) {
 
   if (cfg.userAgent !== undefined && typeof cfg.userAgent !== 'string') {
     throw new ConfigurationError('config.userAgent must be a string when provided');
+  }
+  if (typeof cfg.e2eeEnabled !== 'boolean') {
+    throw new ConfigurationError('config.e2eeEnabled must be a boolean');
+  }
+  if (typeof cfg.e2eeDevicePath !== 'string' || cfg.e2eeDevicePath.trim() === '') {
+    throw new ConfigurationError('config.e2eeDevicePath must be a non-empty string');
   }
 
   if (cfg.health.enabled) {
