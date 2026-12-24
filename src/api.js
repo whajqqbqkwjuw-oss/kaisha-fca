@@ -248,6 +248,68 @@ function createAPI(session, httpClient, logger) {
   }
 
   /**
+   * Fetches the Messenger Sync Queue cursor required before MQTT can deliver
+   * normal incoming-message deltas.
+   *
+   * @returns {Promise<string>}
+   */
+  async function fetchSyncSequenceId() {
+    const queries = JSON.stringify({
+      o0: {
+        doc_id: '1349387578499440',
+        query_params: {
+          limit: 1,
+          before: null,
+          tags: ['INBOX'],
+          includeDeliveryReceipts: false,
+          includeSeqID: true,
+        },
+      },
+    });
+    const body = buildFormBody(session, {
+      av: session.data.pageID || session.data.userID,
+      queries,
+    });
+    const res = await httpClient.post(
+      'https://www.facebook.com/api/graphqlbatch/',
+      body,
+      { headers: JSON_HEADERS }
+    );
+
+    if (res.status >= 400) {
+      throw new Error(`Messenger sync sequence request failed (HTTP ${res.status})`);
+    }
+
+    const raw = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+    const cleaned = raw.replace(/^for\\s*\\(;;\\);/, '').trim();
+    const records = cleaned.split(/\\r?\\n/).filter((line) => line.trim() !== '').map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch (err) {
+        throw new Error(`Messenger sync sequence response was not valid JSON: ${err.message}`);
+      }
+    });
+    const batch = records.length === 1 && Array.isArray(records[0]) ? records[0] : records;
+    if (batch.length === 0) {
+      throw new Error('Facebook returned an empty response instead of a Messenger sync sequence ID');
+    }
+
+    const summary = batch.find((item) => item && typeof item === 'object' &&
+      (item.successful_results !== undefined || item.error_results !== undefined));
+    if (summary && Number(summary.error_results || 0) > 0) {
+      throw new Error('Facebook rejected the Messenger sync sequence GraphQL request');
+    }
+
+    const sequenceID = batch.find((item) => item?.o0?.data?.viewer?.message_threads)
+      ?.o0.data.viewer.message_threads.sync_sequence_id;
+    if (sequenceID === undefined || sequenceID === null || String(sequenceID).length === 0) {
+      throw new Error('Facebook response did not contain viewer.message_threads.sync_sequence_id');
+    }
+
+    return String(sequenceID);
+  }
+
+  /**
    * Internal helper that fetches a page of inbox threads from the GraphQL
    * thread-list endpoint and returns raw normalised items together with the
    * raw response so callers can apply additional filters.
@@ -2049,6 +2111,7 @@ function createAPI(session, httpClient, logger) {
    * @property {function} searchThreads
    */
   return {
+    fetchSyncSequenceId,
     sendMessage,
     replyMessage,
     reactToMessage,
