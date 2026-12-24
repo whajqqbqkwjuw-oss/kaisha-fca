@@ -16,7 +16,7 @@
  */
 
 const { between, randomString } = require('./utils');
-const { createSession, loadFromAppState } = require('./session');
+const { createClientID, createSession, loadFromAppState } = require('./session');
 
 const FB_BASE_URL       = 'https://www.facebook.com';
 const FB_LOGIN_URL      = `${FB_BASE_URL}/login/device-based/regular/login/`;
@@ -195,7 +195,7 @@ async function loginWithCredentials({ email, password }, httpClient, logger) {
   const session = createSession({
     cookies:   httpClient.getCookies(),   // full jar: facebook.com + messenger.com
     userID,
-    clientID:  randomString(20),
+    clientID:  createClientID(),
     dtsg,
     fbDtsgAg,
     siteData,
