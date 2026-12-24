@@ -44,6 +44,7 @@ function DeviceStore(filePath) {
   this.usedPreKeys = {};
   this.usedPreKeyOrder = [];
   this.signedPreKeys = {};
+  this.uploadedSignedPreKeyId = null;
   this.sessions = {};
   this.identities = {};
   this.threads = {};
@@ -151,6 +152,7 @@ DeviceStore.prototype.save = function() {
     identity_key_pub: b64(this.identityKeyPair.pub),
     signed_pre_key: this.signedPreKey,
     signed_pre_keys: this.signedPreKeys,
+    uploaded_signed_pre_key_id: this.uploadedSignedPreKeyId,
     registration_id: this.registrationId,
     facebook_uuid: this.facebookUUID,
     jid_user: this.jidUser,
@@ -177,6 +179,9 @@ DeviceStore.prototype.load = function(data) {
   };
   this.signedPreKey = data.signed_pre_key;
   this.signedPreKeys = data.signed_pre_keys || {};
+  this.uploadedSignedPreKeyId = Number.isInteger(data.uploaded_signed_pre_key_id)
+    ? data.uploaded_signed_pre_key_id
+    : null;
   if (this.signedPreKey && this.signedPreKey.id != null && !this.signedPreKeys[this.signedPreKey.id]) {
     this.signedPreKeys[this.signedPreKey.id] = this.signedPreKey;
   }
