@@ -1262,7 +1262,7 @@ E2EEClient.prototype.handleFrame = function(frame) {
 };
 
 function isGroupChatJid(chatJid) {
-  return typeof chatJid === "string" && /@group\\.facebook\\.com$/i.test(chatJid);
+  return typeof chatJid === "string" && /@group\.facebook\.com$/i.test(chatJid);
 }
 
 E2EEClient.prototype.handleEncryptedMessage = function(node) {
