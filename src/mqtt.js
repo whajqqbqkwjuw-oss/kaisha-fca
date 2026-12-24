@@ -28,11 +28,16 @@ const dns = require('dns');
 const { sleep, randomInt } = require('./utils');
 const { cookieHeader } = require('./cookies');
 
-const MQTT_HOST = 'wss://edge-chat.messenger.com/chat';
+const MQTT_HOST = 'wss://edge-chat.facebook.com/chat';
+const MQTT_ORIGIN = 'https://www.facebook.com';
 
 const MQTT_KEEPALIVE         = 10;
 const MQTT_CONNECT_TIMEOUT   = 30_000;
 const MQTT_CLOSE_CODE_NORMAL = 1000;  // Normal closure
+
+function buildMqttUrl(sessionNumber) {
+  return `${MQTT_HOST}?sid=${encodeURIComponent(String(sessionNumber))}`;
+}
 
 /*
  * MQTT packet type constants (first nibble of first byte).
@@ -926,10 +931,10 @@ function createMqttManager(
    * Creates the WebSocket connection to the Messenger MQTT broker.
    *
    * Cookies are serialised from the session and sent as the Cookie header.
-   * The WebSocket origin and referer headers are set to messenger.com.
+   * The WebSocket origin and referer headers match the Facebook web client.
    *
    * @param {number} sessionNumber - Random large integer for ?sid= and username `s`.
-   * @param {string} clientGUID   - Persistent Messenger client ID for ?cid= and username `d`.
+   * @param {string} clientGUID   - Persistent client identifier in username `d`.
    * @returns {WebSocket}
    */
   function createWebSocket(sessionNumber, clientGUID) {
@@ -949,13 +954,12 @@ function createMqttManager(
 
     /*
      * sid = random session number (matches `s` in username JSON)
-     * cid = UUID (matches `d` in username JSON)
+     * clientGUID is carried in username `d` only.
      */
-    const mqttUrl =
-      `${MQTT_HOST}?region=pnb&sid=${sessionNumber}&cid=${encodeURIComponent(clientGUID)}`;
+    const mqttUrl = buildMqttUrl(sessionNumber);
 
     logger.info('Connecting to Messenger MQTT broker…');
-    logger.debug(`MQTT endpoint: ${MQTT_HOST}?region=pnb&sid=...&cid=...`);
+    logger.debug(`MQTT endpoint: ${MQTT_HOST}?sid=...`);
 
     // Diagnostic: DNS lookup before WebSocket creation
     const hostname = new URL(MQTT_HOST).hostname;
@@ -973,8 +977,8 @@ function createMqttManager(
     const socket = new WebSocket(mqttUrl, {
       headers: {
         Cookie:          cookieString,
-        Origin:          'https://www.messenger.com',
-        Referer:         'https://www.messenger.com/',
+        Origin:          MQTT_ORIGIN,
+        Referer:         `${MQTT_ORIGIN}/`,
         Host:            new URL(mqttUrl).hostname,
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
@@ -988,7 +992,7 @@ function createMqttManager(
       handshakeTimeout:  30_000,
       perMessageDeflate: false,
       protocolVersion: 13,
-      origin: 'https://www.messenger.com',
+      origin: MQTT_ORIGIN,
     });
 
     return socket;
@@ -1285,4 +1289,7 @@ module.exports = {
   _buildPingPacket:       buildPingPacket,
   _parseConnack:          parseConnack,
   _MQTT_CONNECT_FLAGS:    MQTT_CONNECT_FLAGS,
+  _MQTT_HOST:              MQTT_HOST,
+  _MQTT_ORIGIN:            MQTT_ORIGIN,
+  _buildMqttUrl:           buildMqttUrl,
 };
