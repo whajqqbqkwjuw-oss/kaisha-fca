@@ -412,6 +412,43 @@ function buildSubscribePacket(subscriptions, packetID) {
 }
 
 /**
+ * Builds an MQTT PUBLISH packet for a topic and payload.
+ *
+ * @param {string} topic
+ * @param {string|Buffer|Uint8Array} payload
+ * @param {{qos?:number,retain?:boolean}} [options]
+ * @param {number} [packetID]
+ * @returns {Buffer}
+ */
+function buildPublishPacket(topic, payload, { qos = 0, retain = false } = {}, packetID) {
+  if (typeof topic !== 'string' || topic.length === 0 || /[+#]/.test(topic)) {
+    throw new TypeError('MQTT PUBLISH topic must be a non-empty topic name without wildcards');
+  }
+  if (qos !== 0 && qos !== 1) {
+    throw new RangeError('MQTT PUBLISH supports QoS 0 or 1');
+  }
+  if (qos === 1 && (!Number.isInteger(packetID) || packetID < 1 || packetID > 0xffff)) {
+    throw new RangeError('MQTT QoS 1 PUBLISH requires a packet ID in [1, 65535]');
+  }
+
+  const topicBuffer = encodeMqttString(topic);
+  const payloadBuffer = Buffer.isBuffer(payload)
+    ? payload
+    : Buffer.from(payload == null ? '' : payload);
+  const identifier = qos === 1
+    ? Buffer.from([(packetID >> 8) & 0xff, packetID & 0xff])
+    : Buffer.alloc(0);
+  const body = Buffer.concat([topicBuffer, identifier, payloadBuffer]);
+  const header = 0x30 | (qos << 1) | (retain ? 0x01 : 0x00);
+
+  return Buffer.concat([
+    Buffer.from([header]),
+    encodeRemainingLength(body.length),
+    body,
+  ]);
+}
+
+/**
  * Builds a MQTT PINGREQ packet.
  *
  * @returns {Buffer}
@@ -645,6 +682,27 @@ function createMqttManager(
     logger.info(`MQTT SUBSCRIBE sent (${subscriptions.length} topics)`);
   }
 
+  /**
+   * Publishes a message to the active Messenger MQTT connection.
+   *
+   * @param {string} topic
+   * @param {string|Buffer|Uint8Array} payload
+   * @param {{qos?:number,retain?:boolean}} [options]
+   * @returns {number|boolean} Packet ID for QoS 1, true for QoS 0.
+   */
+  function publish(topic, payload, options = {}) {
+    if (!ws || ws.readyState !== WebSocket.OPEN || !sessionReady) {
+      throw new Error('Cannot publish: MQTT session is not connected');
+    }
+
+    const qos = options.qos === undefined ? 0 : options.qos;
+    const packetID = qos === 1 ? nextPacketID() : undefined;
+    const packet = buildPublishPacket(topic, payload, options, packetID);
+    ws.send(packet);
+    logger.debug(`MQTT PUBLISH sent: topic=${topic}, qos=${qos}, bytes=${packet.length}`);
+    return packetID || true;
+  }
+
   // ── Packet handlers ─────────────────────────────────────────────────────────
 
   /**
@@ -854,6 +912,13 @@ function createMqttManager(
 
       case 3:  // PUBLISH
         handlePublish(buffer, remaining);
+        break;
+
+      case 4:  // PUBACK
+        if (remaining.value >= 2) {
+          const acknowledgedID = buffer.readUInt16BE(remaining.offset);
+          logger.debug(`MQTT PUBACK received: packetID=${acknowledgedID}`);
+        }
         break;
 
       case 9:  // SUBACK
@@ -1269,7 +1334,7 @@ function createMqttManager(
     );
   }
 
-  return { connect, disconnect, isConnected, on };
+  return { connect, disconnect, isConnected, on, publish };
 }
 
 // ── Exports ───────────────────────────────────────────────────────────────────
@@ -1286,6 +1351,7 @@ module.exports = {
   _encodeMqttString:      encodeMqttString,
   _buildConnectPacket:    buildConnectPacket,
   _buildSubscribePacket:  buildSubscribePacket,
+  _buildPublishPacket:    buildPublishPacket,
   _buildPingPacket:       buildPingPacket,
   _parseConnack:          parseConnack,
   _MQTT_CONNECT_FLAGS:    MQTT_CONNECT_FLAGS,
