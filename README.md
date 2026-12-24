@@ -450,6 +450,15 @@ client.events.on('e2ee:error', (error) => {
 });
 ```
 
+For a live listener check using a local `appstate.json` file, run:
+
+```bash
+node examples/e2ee-listener.js
+```
+
+The example registers event handlers before starting the listener and never
+prints the AppState cookies. Keep `appstate.json` out of Git.
+
 On first use, Messenger may register Kaisha as an additional encrypted-chat
 device and upload its prekeys. Keep the device file private and persistent
 across restarts. On Render, attach a persistent disk and set
