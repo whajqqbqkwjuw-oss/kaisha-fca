@@ -117,6 +117,56 @@ test('E2EE signed prekey rotation persists private keys before server use', () =
   }
 });
 
+
+test('E2EE prekey upload waits for server acknowledgment and verifies server count', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-e2ee-upload-ack-'));
+  const file = path.join(directory, 'e2ee_device.json');
+  try {
+    const store = DeviceStore.fromFile(file);
+    const client = new e2eeClient.E2EEClient({ globalOptions: {} }, {});
+    const sentFrames = [];
+    client.store = store;
+    client.socket = { sendFrame(frame) { sentFrames.push(Buffer.from(frame)); } };
+    client.getServerPreKeyCount = async () => 50;
+
+    const upload = client.uploadPreKeys(50);
+    const requestIds = Object.keys(client.pendingIQs);
+    assert.equal(requestIds.length, 1);
+    assert.equal(sentFrames.length, 1);
+    assert.equal(store.signedPreKey.id, 2);
+    assert.equal(DeviceStore.fromFile(file).getSignedPreKeyById(2).priv, store.signedPreKey.priv);
+
+    client.handleIQ({ tag: 'iq', attrs: { id: requestIds[0], type: 'result' }, content: [] });
+    const result = await upload;
+    assert.deepEqual(result, { uploaded: 50, signedPreKeyId: 2, serverPreKeyCount: 50 });
+    assert.equal(Object.keys(client.pendingIQs).length, 0);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('E2EE prekey upload rejects a server IQ error instead of reporting success', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-e2ee-upload-error-'));
+  try {
+    const store = DeviceStore.fromFile(path.join(directory, 'e2ee_device.json'));
+    const client = new e2eeClient.E2EEClient({ globalOptions: {} }, {});
+    client.store = store;
+    client.socket = { sendFrame() {} };
+    client.getServerPreKeyCount = async () => 50;
+
+    const upload = client.uploadPreKeys(50);
+    const requestId = Object.keys(client.pendingIQs)[0];
+    client.handleIQ({
+      tag: 'iq',
+      attrs: { id: requestId, type: 'error' },
+      content: [{ tag: 'error', attrs: { code: '500' } }],
+    });
+    await assert.rejects(upload, /E2EE IQ error/);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('E2EE configuration defaults to enabled with a private device file path', () => {
   const config = loadConfig({ health: { enabled: false } });
   assert.equal(config.e2eeEnabled, true);
