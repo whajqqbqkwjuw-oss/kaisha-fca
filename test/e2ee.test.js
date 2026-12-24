@@ -139,6 +139,8 @@ test('E2EE prekey upload waits for server acknowledgment and verifies server cou
     client.handleIQ({ tag: 'iq', attrs: { id: requestIds[0], type: 'result' }, content: [] });
     const result = await upload;
     assert.deepEqual(result, { uploaded: 50, signedPreKeyId: 2, serverPreKeyCount: 50 });
+    assert.equal(store.uploadedSignedPreKeyId, 2);
+    assert.equal(DeviceStore.fromFile(file).uploadedSignedPreKeyId, 2);
     assert.equal(Object.keys(client.pendingIQs).length, 0);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
