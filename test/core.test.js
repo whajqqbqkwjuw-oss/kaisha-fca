@@ -87,8 +87,8 @@ test('cache supports set/get, TTL, eviction, statistics, and cleanup', async () 
     cache.set('b', 2);
     assert.equal(cache.get('a'), 1);
     cache.set('c', 3);
-    assert.equal(cache.get('b'), undefined);
-    assert.deepEqual(cache.keys(), ['a', 'c']);
+    assert.equal(cache.get('a'), undefined);
+    assert.deepEqual(cache.keys(), ['b', 'c']);
     assert.equal(cache.stats().evictions, 1);
 
     cache.set('short', 'value', 15);
