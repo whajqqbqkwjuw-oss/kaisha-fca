@@ -376,6 +376,7 @@ function E2EEClient(ctx, defaultFuncs) {
   this.connectPromise = null;
   this.heartbeatTimer = null;
   this.prekeyTimer = null;
+  this.prekeySyncPromise = null;
   this.requestCounter = 0;
   this.mediaConn = null;
   this.mediaConnPromise = null;
@@ -788,9 +789,10 @@ E2EEClient.prototype.getServerPreKeyCount = function() {
   );
 };
 
-E2EEClient.prototype.uploadPreKeys = function(count) {
+E2EEClient.prototype.uploadPreKeys = function(count, rotateSignedPreKey) {
+  var self = this;
   var preKeys = this.store.generatePreKeys(count);
-  var signed = this.store.rotateSignedPreKey();
+  var signed = rotateSignedPreKey === false ? this.store.signedPreKey : this.store.rotateSignedPreKey();
   var iq = encodePreKeyUpload(
     this.nextId("pk-"),
     this.store.registrationId,
@@ -812,20 +814,43 @@ E2EEClient.prototype.uploadPreKeys = function(count) {
         MIN_PREKEY_COUNT + " (reported " + serverCount + ")"
       );
     }
+    self.store.uploadedSignedPreKeyId = signed.id;
+    self.store.save();
+    log.info("e2ee", "Signed-prekey upload acknowledged (ID " + signed.id + "); server one-time-prekey count: " + serverCount + ".");
     return { uploaded: preKeys.length, signedPreKeyId: signed.id, serverPreKeyCount: serverCount };
   });
 };
 
 E2EEClient.prototype.syncPreKeys = function() {
   var self = this;
-  return self
-    .getServerPreKeyCount()
-    .then(function(count) {
-      if (count < MIN_PREKEY_COUNT) return self.uploadPreKeys(PREKEY_UPLOAD_COUNT);
-    })
-    .catch(function(err) {
-      log.warn("e2ee", "Prekey sync failed: " + err.message);
-    });
+  if (this.prekeySyncPromise) return this.prekeySyncPromise;
+
+  this.prekeySyncPromise = self.getServerPreKeyCount().then(function(count) {
+    var signedPreKeyNeedsUpload =
+      self.store.uploadedSignedPreKeyId !== self.store.signedPreKey.id;
+    if (signedPreKeyNeedsUpload) {
+      log.info("e2ee", "Signed-prekey synchronization required (local ID " +
+        self.store.signedPreKey.id + ").");
+      // A signed prekey must be published even when the one-time-prekey pool
+      // is healthy. Upload one one-time key so the request retains the
+      // established non-empty list structure without replenishing the pool.
+      return self.uploadPreKeys(count < MIN_PREKEY_COUNT ? PREKEY_UPLOAD_COUNT : 1, false);
+    }
+    if (count < MIN_PREKEY_COUNT) {
+      return self.uploadPreKeys(PREKEY_UPLOAD_COUNT, false);
+    }
+    return null;
+  }).catch(function(err) {
+    log.warn("e2ee", "Prekey sync failed: " + err.message);
+  }).then(function(result) {
+    self.prekeySyncPromise = null;
+    return result;
+  }, function(err) {
+    self.prekeySyncPromise = null;
+    throw err;
+  });
+
+  return this.prekeySyncPromise;
 };
 
 E2EEClient.prototype.handleFrame = function(frame) {
@@ -1459,10 +1484,10 @@ E2EEClient.prototype._connect = function() {
       ])
     );
   }).then(function() {
-    // Prekeys only matter for sessions other devices open to us, so sending
-    // doesn't wait for the count check (and a possible upload). Failures are
-    // logged inside syncPreKeys, and the heartbeat timer retries it.
-    self.syncPreKeys();
+    // Complete the initial signed-prekey synchronization before reporting the
+    // E2EE client ready. The sync operation is deduplicated and persisted.
+    return self.syncPreKeys();
+  }).then(function() {
     self.startHeartbeat();
     return { userId: self.ctx.userID, deviceId: self.store.jidDevice };
   });

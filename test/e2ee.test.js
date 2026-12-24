@@ -13,6 +13,7 @@ const { VALID_EVENTS } = require('../src/events');
 const cryptoUtils = require('../src/e2ee/crypto');
 const signal = require('../src/e2ee/signal');
 const proto = require('../src/e2ee/proto');
+const binary = require('../src/e2ee/binary');
 const e2eeClient = require('../src/e2ee/client');
 const { WebSocketServer } = require('ws');
 const createWebSocketStream = require('../src/e2ee/websocket');
@@ -139,7 +140,35 @@ test('E2EE prekey upload waits for server acknowledgment and verifies server cou
     client.handleIQ({ tag: 'iq', attrs: { id: requestIds[0], type: 'result' }, content: [] });
     const result = await upload;
     assert.deepEqual(result, { uploaded: 50, signedPreKeyId: 2, serverPreKeyCount: 50 });
+    assert.equal(store.uploadedSignedPreKeyId, 2);
+    assert.equal(DeviceStore.fromFile(file).uploadedSignedPreKeyId, 2);
     assert.equal(Object.keys(client.pendingIQs).length, 0);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('E2EE prekey replenishment reuses the current signed prekey when rotation is disabled', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-e2ee-upload-reuse-signed-'));
+  try {
+    const store = DeviceStore.fromFile(path.join(directory, 'e2ee_device.json'));
+    const client = new e2eeClient.E2EEClient({ globalOptions: {} }, {});
+    const originalSignedPreKey = store.signedPreKey;
+    let uploadedIQ = null;
+    client.store = store;
+    client.requestIQ = async (iq) => {
+      uploadedIQ = iq;
+      return { attrs: { type: 'result' } };
+    };
+    client.getServerPreKeyCount = async () => 50;
+
+    const result = await client.uploadPreKeys(50, false);
+
+    assert.equal(store.signedPreKey.id, originalSignedPreKey.id);
+    assert.equal(store.signedPreKey.priv, originalSignedPreKey.priv);
+    assert.equal(store.uploadedSignedPreKeyId, originalSignedPreKey.id);
+    assert.equal(result.signedPreKeyId, originalSignedPreKey.id);
+    assert.ok(uploadedIQ.content.some((node) => Buffer.isBuffer(node) && binary.unmarshal(Buffer.concat([Buffer.from([0]), node])).tag === 'skey'));
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -162,6 +191,63 @@ test('E2EE prekey upload rejects a server IQ error instead of reporting success'
       content: [{ tag: 'error', attrs: { code: '500' } }],
     });
     await assert.rejects(upload, /E2EE IQ error/);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('E2EE signed-prekey synchronization runs even when the one-time-prekey pool is healthy', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-e2ee-signed-sync-'));
+  try {
+    const store = DeviceStore.fromFile(path.join(directory, 'e2ee_device.json'));
+    const client = new e2eeClient.E2EEClient({ globalOptions: {} }, {});
+    client.store = store;
+    client.getServerPreKeyCount = async () => 60;
+    const uploads = [];
+    client.uploadPreKeys = async (count) => {
+      uploads.push(count);
+      store.uploadedSignedPreKeyId = store.signedPreKey.id;
+      store.save();
+      return { uploaded: count, signedPreKeyId: store.signedPreKey.id, serverPreKeyCount: 60 };
+    };
+
+    await client.syncPreKeys();
+    assert.deepEqual(uploads, [1]);
+    assert.equal(store.uploadedSignedPreKeyId, store.signedPreKey.id);
+
+    await client.syncPreKeys();
+    assert.deepEqual(uploads, [1]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('E2EE signed-prekey synchronization deduplicates concurrent requests', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-e2ee-signed-sync-race-'));
+  try {
+    const store = DeviceStore.fromFile(path.join(directory, 'e2ee_device.json'));
+    const client = new e2eeClient.E2EEClient({ globalOptions: {} }, {});
+    client.store = store;
+    client.getServerPreKeyCount = async () => 60;
+    let uploads = 0;
+    let releaseUpload;
+    client.uploadPreKeys = () => {
+      uploads += 1;
+      return new Promise((resolve) => {
+        releaseUpload = () => {
+          store.uploadedSignedPreKeyId = store.signedPreKey.id;
+          resolve({ signedPreKeyId: store.signedPreKey.id });
+        };
+      });
+    };
+
+    const first = client.syncPreKeys();
+    const second = client.syncPreKeys();
+    assert.equal(first, second);
+    await Promise.resolve();
+    assert.equal(uploads, 1);
+    releaseUpload();
+    await Promise.all([first, second]);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
