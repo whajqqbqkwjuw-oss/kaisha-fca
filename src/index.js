@@ -140,6 +140,60 @@ async function login(credentials, configOverrides = {}) {
     reconnectBaseDelay: cfg.reconnectBaseDelay,
   });
 
+  const syncState = {
+    sequenceID: null,
+    syncToken: null,
+    ready: false,
+    queueSent: false,
+  };
+
+  function publishSyncQueue() {
+    if (!syncState.ready || !mqttManager.isConnected()) return false;
+
+    const queue = {
+      sync_api_version: 10,
+      max_deltas_able_to_process: 1000,
+      delta_batch_size: 500,
+      encoding: 'JSON',
+      entity_fbid: session.data.pageID || session.data.userID,
+    };
+
+    let topic;
+    if (syncState.syncToken) {
+      topic = '/messenger_sync_get_diffs';
+      queue.last_seq_id = syncState.sequenceID;
+      queue.sync_token = syncState.syncToken;
+    } else {
+      topic = '/messenger_sync_create_queue';
+      queue.initial_titan_sequence_id = syncState.sequenceID;
+      queue.device_params = null;
+    }
+
+    mqttManager.publish(topic, JSON.stringify(queue), { qos: 1, retain: false });
+    syncState.queueSent = true;
+    logger.info(`Messenger Sync Queue request sent (${topic})`);
+    return true;
+  }
+
+  mqttManager.on('/t_ms', (payload) => {
+    let raw = Buffer.isBuffer(payload) ? payload.toString('utf8') : String(payload);
+    raw = raw.replace(/^\\d+/, '').trim();
+    let message;
+    try {
+      message = JSON.parse(raw);
+    } catch {
+      return;
+    }
+
+    if (message.firstDeltaSeqId !== undefined && message.syncToken) {
+      syncState.sequenceID = String(message.firstDeltaSeqId);
+      syncState.syncToken = String(message.syncToken);
+    }
+    if (message.lastIssuedSeqId !== undefined && message.lastIssuedSeqId !== null) {
+      syncState.sequenceID = String(message.lastIssuedSeqId);
+    }
+  });
+
   attachListener(mqttManager, emitter, session.data.userID, logger.child('Listener'));
 
   // ── Auto-read ─────────────────────────────────────────────────────────────
@@ -177,9 +231,13 @@ async function login(credentials, configOverrides = {}) {
         mqttManager.disconnect();
         await new Promise((resolve, reject) => {
           mqttManager.connect(
-            () => { emitter.emit('connected');
-              resolve(); },
-            () => {},
+            () => {
+              syncState.queueSent = false;
+              publishSyncQueue();
+              emitter.emit('connected');
+              resolve();
+            },
+            () => { syncState.queueSent = false; },
             reject
           );
         });
@@ -192,22 +250,72 @@ async function login(credentials, configOverrides = {}) {
   /** @returns {Promise<void>} */
   function listen() {
     return new Promise((resolve, reject) => {
+      let settled = false;
+
+      const finishIfReady = () => {
+        if (settled || !mqttManager.isConnected() || !syncState.queueSent) return;
+        settled = true;
+        if (hc.enabled) healthMonitor.start();
+        emitter.emit('ready');
+        resolve();
+      };
+
+      const handleConnected = () => {
+        syncState.queueSent = false;
+        emitter.emit('connected');
+        try {
+          publishSyncQueue();
+          finishIfReady();
+        } catch (err) {
+          emitter.emit('error', err);
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        }
+      };
+
       mqttManager.connect(
-        () => {
-          if (hc.enabled) healthMonitor.start();
-          emitter.emit('connected');
-          emitter.emit('ready');
-          resolve();
-        },
+        handleConnected,
         (code) => {
+          syncState.queueSent = false;
           emitter.emit('disconnected', code);
           if (!mqttManager.isConnected()) emitter.emit('reconnecting');
         },
         (err) => {
           emitter.emit('error', err);
-          reject(err);
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
         }
       );
+
+      api.fetchSyncSequenceId().then((sequenceID) => {
+        if (settled) return;
+        syncState.sequenceID = sequenceID;
+        syncState.syncToken = null;
+        syncState.ready = true;
+        if (mqttManager.isConnected()) {
+          try {
+            publishSyncQueue();
+            finishIfReady();
+          } catch (err) {
+            emitter.emit('error', err);
+            if (!settled) {
+              settled = true;
+              reject(err);
+            }
+          }
+        }
+      }).catch((err) => {
+        mqttManager.disconnect();
+        emitter.emit('error', err);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
     });
   }
 
