@@ -4,10 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const root = path.resolve(__dirname, '..', 'src');
+// Source, the scripts CI runs, and the shipped examples are all validated: a
+// syntax error in a script would otherwise only surface when the command runs.
+const roots = ['src', 'scripts', 'examples'].map((name) => path.resolve(__dirname, '..', name));
 const files = [];
 
 function collect(directory) {
+  if (!fs.existsSync(directory)) return;
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     const fullPath = path.join(directory, entry.name);
     if (entry.isDirectory()) collect(fullPath);
@@ -15,7 +18,7 @@ function collect(directory) {
   }
 }
 
-collect(root);
+for (const root of roots) collect(root);
 files.sort();
 
 for (const file of files) {

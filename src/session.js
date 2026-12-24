@@ -85,14 +85,27 @@ function createSession(initial = {}) {
   /**
    * Saves the session to a JSON file (synchronous atomic write).
    *
+   * The file holds live authentication cookies in plain text, so it is written
+   * owner-only (0600). `rename` keeps the temporary file's mode, and an
+   * existing file is tightened as well so an older 0644 file is fixed on the
+   * next save.
+   *
    * @param {string} filePath
    */
   function save(filePath) {
     const resolved = path.resolve(filePath);
     fs.mkdirSync(path.dirname(resolved), { recursive: true });
-    const tmp = `${resolved}.tmp.${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(toJSON(), null, 2), 'utf8');
-    fs.renameSync(tmp, resolved);
+    const tmp = `${resolved}.tmp.${process.pid}.${Date.now()}`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(toJSON(), null, 2), { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmp, resolved);
+    } catch (err) {
+      try { fs.unlinkSync(tmp); } catch { /* the temporary file may not exist */ }
+      throw err;
+    }
+    try {
+      fs.chmodSync(resolved, 0o600);
+    } catch { /* best effort: not supported on every platform/filesystem */ }
   }
 
   return { data, getCookie, mergeCookies, toJSON, isValid, save };

@@ -147,11 +147,17 @@ test('retry manager respects shouldRetry and wraps exhausted attempts', async ()
     jitterMs: 0,
     shouldRetry: () => false,
   });
+  // A permanent failure is rethrown unchanged: wrapping it in a NetworkError
+  // would claim retries were exhausted and hide the original error type.
   await assert.rejects(
     noRetry.execute(async () => { calls += 1; throw new Error('permanent'); }),
-    errors.NetworkError
+    (err) => {
+      assert.equal(err instanceof errors.NetworkError, false);
+      assert.equal(err.message, 'permanent');
+      return true;
+    }
   );
-  assert.equal(calls, 1);
+  assert.equal(calls, 1, 'shouldRetry refuses: exactly one attempt is made');
 
   const exhausted = createRetryManager({
     maxAttempts: 2,

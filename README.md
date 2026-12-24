@@ -87,11 +87,16 @@ Run the offline test suite:
 npm test
 ```
 
-Run only the unit tests:
+Run only the unit tests (the live integration test is excluded even when
+credentials are present):
 
 ```bash
 npm run test:unit
 ```
+
+Both commands run every `test/*.test.js` file by discovering them on disk
+(`scripts/run-tests.js`), so a newly added test file cannot be skipped by
+accident. `npm run lint` syntax-checks `src/`, `scripts/` and `examples/`.
 
 These tests use local fixtures and mocks. They do not log in to Facebook,
 open an MQTT connection, or send Messenger messages.
@@ -527,6 +532,18 @@ const proof = await client.verifyE2EEServerSignedPreKey();
 `verifyE2EEServerSignedPreKey()` is not part of the normal lifecycle; treat the
 result as a diagnostic, and validate it against a live account before relying on
 it (see the limitations below).
+
+### File permissions and session safety
+
+Every file Kaisha writes that carries credentials is owner-only (`0600`):
+
+* `session.json` / any `session.save()` target holds live cookies in plain text.
+* Secure storage, credential vaults and `backupSession()` files hold encrypted
+  session data.
+* `.kaisha/e2ee_device.json` holds the E2EE identity and prekey material.
+
+An older world-readable file is tightened the next time it is written. Restrict
+access yourself if you copied one of these files between machines.
 
 ### Device store safety
 

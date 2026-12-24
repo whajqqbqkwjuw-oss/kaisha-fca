@@ -114,8 +114,11 @@ function createRetryManager({
    */
   async function execute(fn) {
     let lastErr;
+    let attemptsRun = 0;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      attemptsRun = attempt;
+
       try {
         return await withAttemptTimeout(fn);
       } catch (err) {
@@ -134,8 +137,16 @@ function createRetryManager({
       }
     }
 
+    /*
+     * Nothing was retried: the failure is permanent (rejected by `shouldRetry`,
+     * or only one attempt was allowed). Re-throw the original error so callers
+     * keep its type, code and message instead of seeing a NetworkError that
+     * claims attempts were exhausted.
+     */
+    if (attemptsRun <= 1) throw lastErr;
+
     throw new NetworkError(
-      `All ${maxAttempts} attempt(s) failed. Last error: ${lastErr?.message ?? lastErr}`,
+      `All ${attemptsRun} attempt(s) failed. Last error: ${lastErr?.message ?? lastErr}`,
       undefined,
       { cause: lastErr }
     );

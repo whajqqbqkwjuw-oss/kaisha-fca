@@ -91,6 +91,15 @@ function createRequestManager(session, httpClient, logger, {
   const retry = createRetryManager({
     maxAttempts: maxRetries,
     baseDelayMs: retryDelay,
+    // Only transport failures and server errors are transient. A rejected
+    // request (4xx: expired session, bad parameters, missing permission) is
+    // permanent, so retrying it only delays the error and repeats the call.
+    shouldRetry(err) {
+      if (err instanceof NetworkError) {
+        return err.statusCode === undefined || err.statusCode >= 500;
+      }
+      return false;
+    },
     onRetry(err, attempt, delay) {
       logger.warn(`Request retry ${attempt}/${maxRetries} in ${delay}ms: ${err.message}`);
     },
