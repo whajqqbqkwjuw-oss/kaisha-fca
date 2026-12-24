@@ -193,7 +193,8 @@ async function loginWithCredentials({ email, password }, httpClient, logger) {
   await hydrateMessengerCookies(httpClient, logger);
 
   const session = createSession({
-    cookies:   httpClient.getCookies(),   // full jar: facebook.com + messenger.com
+    cookies:   httpClient.getCookies(),
+    cookieDetails: httpClient.getCookieRecords(),
     userID,
     clientID:  createClientID(),
     dtsg,
@@ -221,7 +222,8 @@ async function loginWithAppState(appstate, httpClient, logger) {
   logger.info('Logging in via appstate…');
 
   const partialSession = loadFromAppState(appstate);
-  httpClient.setCookies(partialSession.data.cookies);
+  if (partialSession.data.cookieDetails.length) httpClient.setCookieRecords(partialSession.data.cookieDetails);
+  else httpClient.setCookies(partialSession.data.cookies);
 
   const homeRes = await httpClient.get(FB_HOME_URL, {
     headers: { referer: FB_BASE_URL + '/' },
@@ -257,6 +259,7 @@ async function loginWithAppState(appstate, httpClient, logger) {
 
   const session = createSession({
     cookies:   currentCookies,
+    cookieDetails: httpClient.getCookieRecords(),
     userID,
     clientID:  createClientID(),
     dtsg,
