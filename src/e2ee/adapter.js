@@ -98,11 +98,11 @@ function createE2EEAdapter({ session, httpClient, logger, devicePath, selfListen
       }
 
       const raw = (Buffer.isBuffer(data) ? data.toString('utf8') : String(data ?? ''))
-        .replace(/^\\uFEFF/, '')
-        .replace(/^for\\s*\\(;;\\);\\s*/, '')
+        .replace(/^\uFEFF/, '')
+        .replace(/^for\s*\(;;\);\s*/, '')
         .trim();
       const candidates = [raw];
-      const firstJsonLine = raw.split(/\\r?\\n/).find((line) => /^[\\[{]/.test(line.trim()));
+      const firstJsonLine = raw.split(/\r?\n/).find((line) => /^[\[{]/.test(line.trim()));
       if (firstJsonLine && firstJsonLine !== raw) candidates.push(firstJsonLine);
 
       for (const candidate of candidates) {
