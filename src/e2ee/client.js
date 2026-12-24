@@ -956,6 +956,7 @@ E2EEClient.prototype.handleEncryptedMessage = function(node) {
       senderID: senderId,
       threadID: String(threadId),
       timestamp: Date.now(),
+      replyToMessageID: null,
       mentions: {},
       isUnread: false
     };
