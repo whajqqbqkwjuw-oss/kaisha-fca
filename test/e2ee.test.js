@@ -273,13 +273,15 @@ test('E2EE WebSocket stream buffers writes until open and reads frames', async (
     });
     stream.write(Buffer.from('noise-handshake-frame'));
 
-    const frame = await Promise.race([
-      response,
-      new Promise((_, reject) => setTimeout(
+    let timeout;
+    const timeoutPromise = new Promise((_, reject) => {
+      timeout = setTimeout(
         () => reject(new Error('E2EE WebSocket stream test timed out')),
         5_000
-      )),
-    ]);
+      );
+    });
+    const frame = await Promise.race([response, timeoutPromise]);
+    clearTimeout(timeout);
     assert.equal(frame.toString(), 'noise-handshake-frame');
 
     const closed = new Promise((resolve) => stream.once('close', resolve));
