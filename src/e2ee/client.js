@@ -790,6 +790,7 @@ E2EEClient.prototype.getServerPreKeyCount = function() {
 };
 
 E2EEClient.prototype.uploadPreKeys = function(count) {
+  var self = this;
   var preKeys = this.store.generatePreKeys(count);
   var signed = this.store.rotateSignedPreKey();
   var iq = encodePreKeyUpload(
@@ -813,8 +814,8 @@ E2EEClient.prototype.uploadPreKeys = function(count) {
         MIN_PREKEY_COUNT + " (reported " + serverCount + ")"
       );
     }
-    this.store.uploadedSignedPreKeyId = signed.id;
-    this.store.save();
+    self.store.uploadedSignedPreKeyId = signed.id;
+    self.store.save();
     log.info("e2ee", "Signed-prekey synchronization verified (ID " + signed.id + ").");
     return { uploaded: preKeys.length, signedPreKeyId: signed.id, serverPreKeyCount: serverCount };
   });
