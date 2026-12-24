@@ -63,7 +63,7 @@ test('fetchSyncSequenceId reads the sequence ID from Facebook batch GraphQL resp
       return {
         status: 200,
         data:
-          '{"o0":{"data":{"viewer":{"message_threads":{"sync_sequence_id":"4242"}}}}}\\r\\n' +
+          '{"o0":{"data":{"viewer":{"message_threads":{"sync_sequence_id":"4242"}}}}}\r\n' +
           '{"successful_results":1,"error_results":0}',
       };
     },
@@ -86,7 +86,7 @@ test('fetchSyncSequenceId rejects empty, malformed, and failed batch responses',
     { name: 'malformed response', data: 'not-json', pattern: /not valid JSON/ },
     {
       name: 'GraphQL batch error',
-      data: '{"o0":{"errors":[{"message":"Rejected"}]}}\\n{"successful_results":0,"error_results":1}',
+      data: '{"o0":{"errors":[{"message":"Rejected"}]}}\n{"successful_results":0,"error_results":1}',
       pattern: /rejected.*GraphQL request/i,
     },
   ];
