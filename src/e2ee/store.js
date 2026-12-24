@@ -89,6 +89,9 @@ DeviceStore.prototype.rotateSignedPreKey = function() {
   var id = (this.signedPreKey ? this.signedPreKey.id : 0) + 1;
   this.signedPreKey = generateSignedPreKey(this.identityKeyPair.priv, id);
   this.signedPreKeys[id] = this.signedPreKey;
+  // Persist before the public key is uploaded. Otherwise Messenger can start
+  // encrypting to this key while a restart leaves only the previous private key.
+  this.save();
   return this.signedPreKey;
 };
 
