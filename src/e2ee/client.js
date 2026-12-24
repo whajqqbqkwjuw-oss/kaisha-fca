@@ -1261,6 +1261,10 @@ E2EEClient.prototype.handleFrame = function(frame) {
   this.sendAck(node);
 };
 
+function isGroupChatJid(chatJid) {
+  return typeof chatJid === "string" && /@group\\.facebook\\.com$/i.test(chatJid);
+}
+
 E2EEClient.prototype.handleEncryptedMessage = function(node) {
   var senderJid = node.attrs.participant || node.attrs.from;
   var enc = null;
@@ -1322,7 +1326,7 @@ E2EEClient.prototype.handleEncryptedMessage = function(node) {
     payload && threadId && this.ctx.globalOptions.listenEvents &&
     (payload.kind === "reaction" || payload.kind === "edit" || payload.kind === "revoke")
   ) {
-    var event = this.buildE2EEEvent(payload, threadId, senderId);
+    var event = this.buildE2EEEvent(payload, threadId, senderId, chatJid);
     if (event && this.ctx.globalCallback) this.ctx.globalCallback(null, event);
   }
 
@@ -1334,7 +1338,7 @@ E2EEClient.prototype.handleEncryptedMessage = function(node) {
       isE2EE: true,
       attachments: attachments,
       body: body,
-      isGroup: false,
+      isGroup: isGroupChatJid(chatJid),
       messageID: messageId,
       senderID: senderId,
       threadID: String(threadId),
@@ -1473,15 +1477,17 @@ E2EEClient.prototype.getStatus = function() {
 
 // Turns a decoded E2EE reaction/edit/revoke into the same event shapes the
 // regular (MQTT) listener uses.
-E2EEClient.prototype.buildE2EEEvent = function(payload, threadId, senderId) {
+E2EEClient.prototype.buildE2EEEvent = function(payload, threadId, senderId, chatJid) {
   var thread = String(threadId);
+  var isGroup = isGroupChatJid(chatJid);
   if (payload.kind === "reaction" && payload.reaction.targetMessageID) {
     var reaction = {
       type: "message_reaction",
       threadID: thread,
       messageID: payload.reaction.targetMessageID,
       senderID: senderId,
-      userID: senderId
+      userID: senderId,
+      isGroup: isGroup
     };
     if (payload.reaction.text != null) reaction.reaction = payload.reaction.text;
     return reaction;
@@ -1502,7 +1508,7 @@ E2EEClient.prototype.buildE2EEEvent = function(payload, threadId, senderId) {
       previousBody: previousBody,
       senderID: senderId,
       timestamp: originalTimestamp != null ? originalTimestamp : payload.edit.timestamp,
-      isGroup: false
+      isGroup: isGroup
     };
   }
   if (payload.kind === "revoke" && payload.revoke.targetMessageID) {
@@ -1513,7 +1519,8 @@ E2EEClient.prototype.buildE2EEEvent = function(payload, threadId, senderId) {
       messageID: payload.revoke.targetMessageID,
       senderID: senderId,
       deletionTimestamp: Date.now(),
-      timestamp: revoked ? revoked.timestamp : Date.now()
+      timestamp: revoked ? revoked.timestamp : Date.now(),
+      isGroup: isGroup
     };
   }
   return null;
