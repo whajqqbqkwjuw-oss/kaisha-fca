@@ -10,6 +10,8 @@ const { DeviceStore } = require('../src/e2ee/store');
 const { createSession } = require('../src/session');
 const { loadConfig } = require('../src/config');
 const { VALID_EVENTS } = require('../src/events');
+const cryptoUtils = require('../src/e2ee/crypto');
+const signal = require('../src/e2ee/signal');
 
 function makeSession() {
   return createSession({
@@ -88,6 +90,58 @@ test('E2EE configuration defaults to enabled with a private device file path', (
   assert.match(config.e2eeDevicePath, /e2ee_device\.json$/);
   assert.throws(() => loadConfig({ e2eeEnabled: 'true' }), /e2eeEnabled/);
   assert.throws(() => loadConfig({ e2eeDevicePath: '' }), /e2eeDevicePath/);
+});
+
+
+test('Signal Protocol decrypts first prekey and subsequent ratchet messages', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-signal-roundtrip-'));
+  try {
+    const sender = DeviceStore.fromFile(path.join(directory, 'sender.json'));
+    const receiver = DeviceStore.fromFile(path.join(directory, 'receiver.json'));
+    const preKey = receiver.generatePreKeys(1)[0];
+    const signed = receiver.signedPreKey;
+    const bundle = {
+      registrationId: receiver.registrationId,
+      deviceId: 0,
+      identityKey: receiver.identityPublic(),
+      signedPreKey: {
+        keyId: signed.id,
+        publicKey: Buffer.concat([Buffer.from([5]), Buffer.from(signed.pub, 'base64')]),
+        signature: Buffer.from(signed.signature, 'base64'),
+      },
+      preKey: {
+        keyId: preKey.id,
+        publicKey: Buffer.concat([Buffer.from([5]), preKey.pub]),
+      },
+    };
+    const senderJid = '100.0@msgr';
+    const receiverJid = '200.0@msgr';
+    signal.establishSession(sender, receiverJid, bundle);
+
+    const first = signal.encrypt(sender, receiverJid, Buffer.from('first encrypted message'));
+    assert.equal(first.type, 'pkmsg');
+    assert.equal(
+      signal.decryptPreKey(receiver, senderJid, first.ciphertext).toString(),
+      'first encrypted message'
+    );
+
+    const second = signal.encrypt(sender, receiverJid, Buffer.from('ratchet message'));
+    assert.equal(second.type, 'msg');
+    assert.equal(
+      signal.decryptMessage(receiver, senderJid, second.ciphertext).toString(),
+      'ratchet message'
+    );
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('XEdDSA signatures verify and reject tampered messages', () => {
+  const key = cryptoUtils.generateKeyPair();
+  const message = Buffer.from('Kaisha E2EE signature test');
+  const signature = cryptoUtils.xeddsaSign(key.priv, message);
+  assert.equal(cryptoUtils.xeddsaVerify(key.pub, message, signature), true);
+  assert.equal(cryptoUtils.xeddsaVerify(key.pub, Buffer.from('tampered'), signature), false);
 });
 
 test('E2EE public event names are registered', () => {
