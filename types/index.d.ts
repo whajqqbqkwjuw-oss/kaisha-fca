@@ -382,6 +382,7 @@ export interface DownloadItem       { url: string; filename?: string; }
 
 export interface MessengerAPI {
   sendMessage(threadID: string, message: string): Promise<SendResult>;
+  sendE2EEMessage(threadID: string, message: string): Promise<SendResult>;
   replyMessage(threadID: string, message: string, replyToMessageID: string): Promise<SendResult>;
   quoteReply(threadID: string, replyToMessageID: string, quoteText: string, replyBody: string): Promise<SendResult>;
   reactToMessage(messageID: string, threadID: string, reaction: string): Promise<void>;
