@@ -303,33 +303,37 @@ function connectNoiseSocket(url, options, noiseKeyPriv, clientPayload) {
   return new Promise(function(resolve, reject) {
     var rawSocket = new RawSocket(url, options);
     var settled = false;
+    var timer = setTimeout(function() {
+      if (!settled) {
+        settled = true;
+        reject(new Error("E2EE handshake timed out"));
+      }
+    }, 15000);
     rawSocket.once("error", function(err) {
       if (!settled) {
         settled = true;
+        clearTimeout(timer);
         reject(err);
       }
     });
     rawSocket.once("close", function() {
       if (!settled) {
         settled = true;
+        clearTimeout(timer);
         reject(new Error("WebSocket closed during handshake"));
       }
     });
-    setTimeout(function() {
-      if (!settled) {
-        settled = true;
-        reject(new Error("E2EE handshake timed out"));
-      }
-    }, 15000);
     doHandshake(rawSocket, noiseKeyPriv, clientPayload).then(
       function(socket) {
         if (settled) return;
         settled = true;
+        clearTimeout(timer);
         resolve(socket);
       },
       function(err) {
         if (settled) return;
         settled = true;
+        clearTimeout(timer);
         reject(err);
       }
     );
