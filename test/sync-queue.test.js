@@ -72,7 +72,7 @@ test('fetchSyncSequenceId reads the sequence ID from Facebook batch GraphQL resp
   assert.equal(await api.fetchSyncSequenceId(), '4242');
   assert.equal(request.url, 'https://www.facebook.com/api/graphqlbatch/');
   const form = new URLSearchParams(request.body);
-  assert.equal(form.get('av'), '100000000000001');
+  assert.equal(form.has('av'), false);
   const queries = JSON.parse(form.get('queries'));
   assert.equal(queries.o0.doc_id, '1349387578499440');
   assert.equal(queries.o0.query_params.includeSeqID, true);
