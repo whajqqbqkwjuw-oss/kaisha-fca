@@ -31,7 +31,12 @@ test('ICDC registration uses the Messenger E2EE application id and expected form
   assert.equal(requests[0].form.fbid, '100000000000001');
   assert.equal(requests[0].form.device_id, store.facebookUUID);
   assert.equal(requests[0].form.fb_cat, 'test-cat-token');
-  assert.equal(requests[0].form.e_regid, (() => { const value = Buffer.alloc(4); value.writeUInt32BE(store.registrationId); return value.toString('base64'); })());
+  const registrationId = Buffer.alloc(4);
+  registrationId.writeUInt32BE(store.registrationId);
+  const signedPreKeyId = Buffer.alloc(4);
+  signedPreKeyId.writeUInt32BE(store.signedPreKey.id);
+  assert.equal(requests[0].form.e_regid, registrationId.toString('base64'));
+  assert.equal(requests[0].form.e_skey_id, signedPreKeyId.subarray(1).toString('base64'));
   assert.equal(requests[0].form.e_keytype, Buffer.from([5]).toString('base64'));
   assert.equal(requests[0].form.e_ident, store.identityPublic().toString('base64'));
   assert.equal(requests[0].form.e_skey_val, store.signedPreKey.pub);
