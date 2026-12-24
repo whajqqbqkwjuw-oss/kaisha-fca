@@ -68,8 +68,8 @@ const errors = require('./errors');
  * @example
  * const { login } = require('./src');
  * const client = await login({ type: 'appstate', appstate });
- * await client.listen();
  * client.events.on('message', (e) => console.log(e.body));
+ * await client.listen();
  */
 async function login(credentials, configOverrides = {}) {
   const cfg = loadConfig(configOverrides);
