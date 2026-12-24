@@ -73,6 +73,43 @@ npm run verify
 
 ---
 
+## Testing
+
+Run the offline test suite:
+
+```bash
+npm test
+```
+
+Run only the unit tests:
+
+```bash
+npm run test:unit
+```
+
+These tests use local fixtures and mocks. They do not log in to Facebook,
+open an MQTT connection, or send Messenger messages.
+
+Run the optional live connection test only when you have a valid AppState
+and intentionally want to verify authentication and MQTT connectivity:
+
+```bash
+KAISHA_APPSTATE_JSON='[{"name":"c_user","value":"..."}]' npm run test:integration
+```
+
+Set `KAISHA_APPSTATE_JSON` only in a private local environment or a secure
+CI secret. Never commit AppState, cookies, passwords, or session files.
+The live test only attempts login and connection; it does not send messages.
+If the environment variable is not set, the integration test is skipped.
+
+Check JavaScript syntax across all source files:
+
+```bash
+npm run lint
+```
+
+---
+
 ## Quick Start
 
 ```js
