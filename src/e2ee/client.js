@@ -13,7 +13,7 @@ var DeviceStore = require("./store").DeviceStore;
 
 var CAT_DOC_ID = "23999698219677129";
 var ICDC_HOST = "https://reg-e2ee.facebook.com/v2";
-var ICDC_APP_ID = "2220391788200892";
+var ICDC_APP_ID = "256002347743983";
 var E2EE_ENDPOINT = "wss://web-chat-e2ee.facebook.com/ws/chat";
 var ICDC_USER_AGENT =
   "Facebook Messenger/441.1.0.32.115 (Android 13; 480dpi; 1080x2236; Xiaomi; 2210132G; cupid; qcom; en_US; 555627749)";
@@ -483,7 +483,12 @@ E2EEClient.prototype.icdcPost = function(endpoint, form) {
     })
     .then(function(res) {
       if (res.statusCode !== 200) {
-        throw new Error("ICDC " + endpoint + " failed with HTTP " + res.statusCode + ": " + res.body);
+        var contentType = res.headers && (res.headers["content-type"] || res.headers["Content-Type"]);
+        throw new Error(
+          "ICDC " + endpoint + " failed with HTTP " + res.statusCode +
+          " (content-type " + (contentType || "unknown") + "). " +
+          "The registration service rejected the request; verify the current Messenger session and ICDC configuration."
+        );
       }
       try {
         return JSON.parse(res.body);
