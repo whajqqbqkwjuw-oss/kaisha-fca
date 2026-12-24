@@ -1483,10 +1483,10 @@ E2EEClient.prototype._connect = function() {
       ])
     );
   }).then(function() {
-    // Prekeys only matter for sessions other devices open to us, so sending
-    // doesn't wait for the count check (and a possible upload). Failures are
-    // logged inside syncPreKeys, and the heartbeat timer retries it.
-    self.syncPreKeys();
+    // Complete the initial signed-prekey synchronization before reporting the
+    // E2EE client ready. The sync operation is deduplicated and persisted.
+    return self.syncPreKeys();
+  }).then(function() {
     self.startHeartbeat();
     return { userId: self.ctx.userID, deviceId: self.store.jidDevice };
   });
