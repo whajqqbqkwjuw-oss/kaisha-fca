@@ -104,7 +104,9 @@ function createHttpClient({
    * @returns {Promise<import('axios').AxiosResponse>}
    */
   async function request(config) {
-    const cookieStr = records.length ? cookieHeader(records, config.url) : (legacyCookieMode ? serializeCookies(jar) : '');
+    const cookieStr = legacyCookieMode
+      ? serializeCookies(jar)
+      : (records.length ? cookieHeader(records, config.url) : '');
     const headers   = {
       ...BASE_HEADERS,
       'user-agent': userAgent,
