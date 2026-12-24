@@ -433,12 +433,6 @@ and the `.kaisha/` directory is excluded from Git.
 
 ```js
 const client = await login({ type: 'appstate', appstate });
-await client.listen();
-
-// Optional: wait for E2EE device registration / connection explicitly.
-const device = await client.connectE2EE();
-console.log('E2EE device connected:', device.deviceId);
-
 
 client.events.on('e2ee:connected', (info) => {
   console.log('E2EE connected:', info.deviceId);
@@ -446,6 +440,12 @@ client.events.on('e2ee:connected', (info) => {
 client.events.on('e2ee:error', (error) => {
   console.error('E2EE connection error:', error.message);
 });
+
+await client.listen();
+
+// Optional: wait for E2EE device registration / connection explicitly.
+const device = await client.connectE2EE();
+console.log('E2EE device connected:', device.deviceId);
 ```
 
 For explicit one-to-one encrypted sending, call
