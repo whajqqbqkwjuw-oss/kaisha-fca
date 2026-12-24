@@ -19,23 +19,26 @@ test('ICDC registration uses the Messenger E2EE application id and expected form
   const requests = [];
   client.icdcPost = async (endpoint, form) => {
     requests.push({ endpoint, form });
-    if (endpoint === 'fb_icdc_fetch') {
-      return { status: 200, device_identities: [], icdc_seq: 0 };
-    }
     return { status: 200, wa_device_id: 42 };
   };
 
   const deviceId = await client.registerDevice('test-cat-token');
 
   assert.equal(deviceId, 42);
-  assert.equal(requests.length, 2);
-  assert.equal(requests[0].endpoint, 'fb_icdc_fetch');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].endpoint, 'fb_register_v2');
   assert.equal(requests[0].form.app_id, '256002347743983');
   assert.equal(requests[0].form.fbid, '100000000000001');
   assert.equal(requests[0].form.device_id, store.facebookUUID);
   assert.equal(requests[0].form.fb_cat, 'test-cat-token');
-  assert.equal(requests[1].endpoint, 'fb_register_v2');
-  assert.equal(requests[1].form.app_id, '256002347743983');
+  assert.equal(requests[0].form.e_regid, (() => { const value = Buffer.alloc(4); value.writeUInt32BE(store.registrationId); return value.toString('base64'); })());
+  assert.equal(requests[0].form.e_keytype, Buffer.from([5]).toString('base64'));
+  assert.equal(requests[0].form.e_ident, store.identityPublic().toString('base64'));
+  assert.equal(requests[0].form.e_skey_val, store.signedPreKey.pub);
+  assert.equal(requests[0].form.e_skey_sig, store.signedPreKey.signature);
+  assert.equal('icdc_list' in requests[0].form, false);
+  assert.equal('icdc_seq' in requests[0].form, false);
+  assert.equal('ihash' in requests[0].form, false);
 });
 
 test('ICDC HTTP errors do not expose response bodies or session data', async () => {
