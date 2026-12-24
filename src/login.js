@@ -222,8 +222,12 @@ async function loginWithAppState(appstate, httpClient, logger) {
   logger.info('Logging in via appstate…');
 
   const partialSession = loadFromAppState(appstate);
-  if (partialSession.data.cookieDetails.length) httpClient.setCookieRecords(partialSession.data.cookieDetails);
-  else httpClient.setCookies(partialSession.data.cookies);
+  const initialCookieRecords = partialSession.data.cookieDetails.length
+    ? partialSession.data.cookieDetails
+    : Object.entries(partialSession.data.cookies).map(([name, value]) => ({
+        name, value, domain: 'facebook.com', hostOnly: false, path: '/',
+      }));
+  httpClient.setCookieRecords(initialCookieRecords);
 
   const homeRes = await httpClient.get(FB_HOME_URL, {
     headers: { referer: FB_BASE_URL + '/' },
