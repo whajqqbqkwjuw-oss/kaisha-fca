@@ -7,6 +7,11 @@ var ZERO32 = Buffer.alloc(32);
 var MESSAGE_VERSION = 3;
 var SERIALIZED_PREFIX = 0x34;
 var MAC_LENGTH = 8;
+// Maximum number of message keys that can be skipped in one ratchet step.
+// Without a bound, a single crafted message with a huge counter makes us derive
+// (and store) an unbounded number of keys, which blocks the event loop.
+var MAX_SKIP = 2000;
+var MAX_SKIPPED_KEYS_STORED = 2000;
 
 function b64ToBuf(value) {
   return Buffer.from(value, "base64");
@@ -14,6 +19,25 @@ function b64ToBuf(value) {
 
 function bufToB64(value) {
   return Buffer.from(value).toString("base64");
+}
+
+function signalError(code, message, extra) {
+  var err = new Error(message);
+  err.code = code;
+  if (extra) {
+    Object.keys(extra).forEach(function(key) {
+      err[key] = extra[key];
+    });
+  }
+  return err;
+}
+
+function toSafeInteger(value, name) {
+  var number = Number(value);
+  if (!Number.isFinite(number) || !Number.isInteger(number) || number < 0 || number > Number.MAX_SAFE_INTEGER) {
+    throw signalError("E2EE_MALFORMED_MESSAGE", "Signal message has an invalid " + name);
+  }
+  return number;
 }
 
 function parseJid(jid) {
@@ -89,43 +113,84 @@ function stripKeyPrefix(buf) {
 }
 
 function decodeSignalMessage(ciphertext) {
-  if (ciphertext.length < 1 + MAC_LENGTH) {
-    throw new Error("Signal message is too short");
+  if (!Buffer.isBuffer(ciphertext) || ciphertext.length < 1 + MAC_LENGTH) {
+    throw signalError("E2EE_MALFORMED_MESSAGE", "Signal message is too short");
   }
   var prefix = ciphertext[0];
   if (prefix !== SERIALIZED_PREFIX && prefix !== 0x33) {
-    throw new Error("Unexpected Signal message version " + prefix);
+    throw signalError("E2EE_MALFORMED_MESSAGE", "Unexpected Signal message version " + prefix);
   }
   var bodyWithMac = ciphertext.subarray(1);
   var body = bodyWithMac.subarray(0, bodyWithMac.length - MAC_LENGTH);
   var mac = bodyWithMac.subarray(bodyWithMac.length - MAC_LENGTH);
-  var fields = proto.decodeFields(body);
+  var fields = decodeFieldsSafe(body, "SignalMessage");
+  var ratchetKey = fields[1] ? stripKeyPrefix(fields[1]) : null;
+  if (!ratchetKey || ratchetKey.length !== 32) {
+    throw signalError("E2EE_MALFORMED_MESSAGE", "Signal message has no valid ratchet key");
+  }
   return {
     prefix: prefix,
     body: body,
     mac: mac,
-    ratchetKey: fields[1] ? stripKeyPrefix(fields[1]) : null,
-    counter: Number(fields[2] || 0),
-    previousCounter: Number(fields[3] || 0),
+    ratchetKey: ratchetKey,
+    counter: toSafeInteger(fields[2] === undefined ? 0 : fields[2], "counter"),
+    previousCounter: toSafeInteger(fields[3] === undefined ? 0 : fields[3], "previous counter"),
     ciphertext: fields[4] ? Buffer.from(fields[4]) : Buffer.alloc(0)
   };
 }
 
+function decodeFieldsSafe(bytes, label) {
+  try {
+    return proto.decodeFields(bytes);
+  } catch (err) {
+    throw signalError("E2EE_MALFORMED_MESSAGE", label + " could not be decoded: " + err.message, { cause: err });
+  }
+}
+
 function decodePreKeySignalMessage(bytes) {
-  if (!bytes || bytes.length < 2) throw new Error("PreKeySignalMessage is too short");
+  if (!Buffer.isBuffer(bytes) || bytes.length < 2) {
+    throw signalError("E2EE_MALFORMED_MESSAGE", "PreKeySignalMessage is too short");
+  }
   var prefix = bytes[0];
   if (prefix !== SERIALIZED_PREFIX && prefix !== 0x33) {
-    throw new Error("Unexpected PreKeySignalMessage version " + prefix);
+    throw signalError("E2EE_MALFORMED_MESSAGE", "Unexpected PreKeySignalMessage version " + prefix);
   }
-  var fields = proto.decodeFields(bytes.subarray(1));
+  var fields = decodeFieldsSafe(bytes.subarray(1), "PreKeySignalMessage");
   return {
-    preKeyId: fields[1] !== undefined ? Number(fields[1]) : null,
+    preKeyId: fields[1] !== undefined ? toSafeInteger(fields[1], "one-time prekey id") : null,
     baseKey: fields[2] ? stripKeyPrefix(fields[2]) : null,
     identityKey: fields[3] ? stripKeyPrefix(fields[3]) : null,
     message: fields[4] ? Buffer.from(fields[4]) : null,
-    registrationId: Number(fields[5] || 0),
-    signedPreKeyId: Number(fields[6] || 0)
+    registrationId: fields[5] !== undefined ? toSafeInteger(fields[5], "registration id") : 0,
+    // `null` (rather than 0) when field 6 is absent: the caller must not look up
+    // a key id that the sender never specified.
+    signedPreKeyId: fields[6] !== undefined ? toSafeInteger(fields[6], "signed prekey id") : null
   };
+}
+
+// Safe metadata for diagnostics. Never returns key material.
+function describePreKeyMessage(bytes) {
+  try {
+    var parsed = decodePreKeySignalMessage(bytes);
+    var inner = null;
+    try {
+      var message = decodeSignalMessage(parsed.message);
+      inner = { counter: message.counter, previousCounter: message.previousCounter };
+    } catch (innerError) {
+      inner = { error: innerError.code || "E2EE_MALFORMED_MESSAGE" };
+    }
+    return {
+      preKeyId: parsed.preKeyId,
+      signedPreKeyId: parsed.signedPreKeyId,
+      registrationId: parsed.registrationId,
+      hasIdentityKey: !!(parsed.identityKey && parsed.identityKey.length === 32),
+      hasBaseKey: !!(parsed.baseKey && parsed.baseKey.length === 32),
+      hasMessage: !!parsed.message,
+      message: inner
+    };
+  } catch (err) {
+    return { error: err.code || "E2EE_MALFORMED_MESSAGE" };
+  }
 }
 
 function deriveMessageKeysForKey(chainKey) {
@@ -142,6 +207,14 @@ function skipKeyId(ratchetKeyB64, counter) {
 
 function storeSkippedKeys(session, ratchetKeyB64, fromCounter, toCounter) {
   if (toCounter <= fromCounter || !session.receiverChainKey) return;
+  var missing = toCounter - fromCounter;
+  if (missing > MAX_SKIP) {
+    throw signalError(
+      "E2EE_TOO_MANY_SKIPPED",
+      "Refusing to derive " + missing + " skipped message keys (limit " + MAX_SKIP + ")",
+      { missing: missing }
+    );
+  }
   session.skippedKeys = session.skippedKeys || {};
   var chainKey = b64ToBuf(session.receiverChainKey);
   for (var index = fromCounter; index < toCounter; index++) {
@@ -157,8 +230,8 @@ function storeSkippedKeys(session, ratchetKeyB64, fromCounter, toCounter) {
   session.receiverChainKey = bufToB64(chainKey);
   session.receiverCounter = toCounter;
   var ids = Object.keys(session.skippedKeys);
-  if (ids.length > 2000) {
-    ids.slice(0, ids.length - 2000).forEach(function(id) {
+  if (ids.length > MAX_SKIPPED_KEYS_STORED) {
+    ids.slice(0, ids.length - MAX_SKIPPED_KEYS_STORED).forEach(function(id) {
       delete session.skippedKeys[id];
     });
   }
@@ -190,8 +263,15 @@ function rememberRecentMessageKey(session, counterKey, keys, body) {
   }
 }
 
+function cloneSession(session) {
+  // Sessions only contain JSON-safe values (base64 strings and numbers), so a
+  // structural copy is enough to guarantee that a rejected message cannot leave
+  // a half-advanced ratchet behind.
+  return JSON.parse(JSON.stringify(session));
+}
+
 function decryptWithSession(store, jid, session, message, isPreKeyMessage, skipSave) {
-  if (!message.ratchetKey) throw new Error("Signal message has no ratchet key");
+  if (!message.ratchetKey) throw signalError("E2EE_MALFORMED_MESSAGE", "Signal message has no ratchet key");
   var ratchetKeyB64 = bufToB64(message.ratchetKey);
   if (session.remoteRatchetKey !== ratchetKeyB64) {
     if (session.receiverChainKey) {
@@ -225,7 +305,11 @@ function decryptWithSession(store, jid, session, message, isPreKeyMessage, skipS
     var skipped = session.skippedKeys && session.skippedKeys[counterKey];
     var recent = session.recentMessageKeys && session.recentMessageKeys[counterKey];
     if (recent && recent.body === bufToB64(message.body || Buffer.alloc(0))) {
-      throw new Error("Duplicate or too old message (counter " + message.counter + ")");
+      throw signalError(
+        "E2EE_DUPLICATE_MESSAGE",
+        "Duplicate or too old message (counter " + message.counter + ")",
+        { counter: message.counter }
+      );
     }
     if (recent) {
       messageKeys = {
@@ -242,7 +326,11 @@ function decryptWithSession(store, jid, session, message, isPreKeyMessage, skipS
       delete session.skippedKeys[counterKey];
       rememberRecentMessageKey(session, counterKey, messageKeys, message.body);
     } else {
-      throw new Error("Duplicate or too old message (counter " + message.counter + ")");
+      throw signalError(
+        "E2EE_DUPLICATE_MESSAGE",
+        "Duplicate or too old message (counter " + message.counter + ")",
+        { counter: message.counter }
+      );
     }
   } else {
     storeSkippedKeys(session, ratchetKeyB64, session.receiverCounter, message.counter);
@@ -262,38 +350,97 @@ function decryptWithSession(store, jid, session, message, isPreKeyMessage, skipS
     Buffer.concat([Buffer.from([message.prefix]), message.body])
   );
   if (!sameBuffer(expectedMac, message.mac)) {
-    throw new Error("Bad MAC on E2EE message from " + jid);
+    throw signalError("E2EE_BAD_MAC", "Bad MAC on E2EE message from " + jid);
   }
 
   var plaintext = cryptoUtils.aesCbcDecrypt(messageKeys.cipherKey, messageKeys.iv, message.ciphertext);
-  if (!skipSave) saveSession(store, jid, session);
+  if (!skipSave) {
+    store.sessions[addressKey(jid)] = session;
+    if (store.save) store.save();
+  }
   return plaintext;
+}
+
+// Decrypts against a copy of the session and commits it only after the MAC
+// verified, so a forged or corrupted message can never corrupt (or advance) a
+// live ratchet.
+function decryptAndCommit(store, jid, session, message) {
+  var working = cloneSession(session);
+  var plaintext = decryptWithSession(store, jid, working, message, false, true);
+  store.sessions[addressKey(jid)] = working;
+  if (store.save) store.save();
+  return plaintext;
+}
+
+function missingSignedPreKeyError(store, signedPreKeyId, senderJid) {
+  var available = [];
+  try {
+    available = store.getSignedPreKeyIds ? store.getSignedPreKeyIds() : [];
+  } catch (err) {
+    available = [];
+  }
+  var acknowledged = store.uploadedSignedPreKeyId;
+  var err = signalError(
+    "E2EE_MISSING_SIGNED_PREKEY",
+    "No signed prekey " + signedPreKeyId + " for " + senderJid +
+      " (local signed prekey IDs: " + (available.length ? available.join(",") : "none") +
+      "; current: " + (store.signedPreKey ? store.signedPreKey.id : "none") +
+      "; server-acknowledged: " + (acknowledged === null || acknowledged === undefined ? "unknown" : acknowledged) +
+      "). The sender used a key this device no longer holds; it will be asked to re-publish.",
+    { signedPreKeyId: signedPreKeyId, availableSignedPreKeyIds: available }
+  );
+  return err;
 }
 
 function decryptPreKey(store, senderJid, ciphertext) {
   var preKeyMessage = decodePreKeySignalMessage(ciphertext);
-  var existing = store.sessions[addressKey(senderJid)];
-  if (existing && existing.processedPreKeyBaseKey === bufToB64(preKeyMessage.baseKey)) {
-    return decryptMessageWithSession(store, senderJid, existing, decodeSignalMessage(preKeyMessage.message));
+  if (!preKeyMessage.baseKey || preKeyMessage.baseKey.length !== 32) {
+    throw signalError("E2EE_MALFORMED_MESSAGE", "PreKeySignalMessage from " + senderJid + " has no valid base key");
+  }
+  if (!preKeyMessage.identityKey || preKeyMessage.identityKey.length !== 32) {
+    throw signalError("E2EE_MALFORMED_MESSAGE", "PreKeySignalMessage from " + senderJid + " has no valid identity key");
+  }
+  if (!preKeyMessage.message || preKeyMessage.message.length === 0) {
+    throw signalError("E2EE_MALFORMED_MESSAGE", "PreKeySignalMessage from " + senderJid + " has no embedded message");
+  }
+  var baseKeyB64 = bufToB64(preKeyMessage.baseKey);
+  var key = addressKey(senderJid);
+  var existing = store.sessions[key];
+  if (existing && existing.processedPreKeyBaseKey === baseKeyB64) {
+    // The sender did not see our session yet (for example it retried the first
+    // message), so decrypt with the established ratchet instead of starting a
+    // second session from the same base key.
+    return decryptAndCommit(store, senderJid, existing, decodeSignalMessage(preKeyMessage.message));
   }
 
+  if (preKeyMessage.signedPreKeyId === null) {
+    throw signalError(
+      "E2EE_MISSING_SIGNED_PREKEY_ID",
+      "PreKeySignalMessage from " + senderJid + " does not specify a signed prekey id"
+    );
+  }
   var signed = store.getSignedPreKeyById(preKeyMessage.signedPreKeyId);
   if (!signed) {
-    throw new Error("No signed prekey " + preKeyMessage.signedPreKeyId + " for " + senderJid);
+    throw missingSignedPreKeyError(store, preKeyMessage.signedPreKeyId, senderJid);
   }
+
   var oneTime = null;
   var replayedPreKey = false;
   if (preKeyMessage.preKeyId !== null) {
-    oneTime = store.takePreKey(preKeyMessage.preKeyId);
-    if (!oneTime) {
-      // A revoke re-sends the revoked message's envelope, including its
-      // one-time prekey; decrypt with it without replacing the live session.
-      oneTime = store.getUsedPreKey(preKeyMessage.preKeyId);
-      replayedPreKey = !!oneTime;
+    var found = store.peekPreKey
+      ? store.peekPreKey(preKeyMessage.preKeyId)
+      : { key: store.preKeys[preKeyMessage.preKeyId] || store.getUsedPreKey(preKeyMessage.preKeyId), used: false };
+    if (!found || !found.key) {
+      throw signalError(
+        "E2EE_MISSING_ONE_TIME_PREKEY",
+        "No one-time prekey " + preKeyMessage.preKeyId + " for " + senderJid,
+        { preKeyId: preKeyMessage.preKeyId }
+      );
     }
-    if (!oneTime) {
-      throw new Error("No one-time prekey " + preKeyMessage.preKeyId + " for " + senderJid);
-    }
+    oneTime = found.key;
+    // A revoke re-sends the revoked message's envelope, including its
+    // one-time prekey; decrypt with it without replacing the live session.
+    replayedPreKey = found.used === true;
   }
 
   var ourSignedPriv = b64ToBuf(signed.priv);
@@ -321,26 +468,45 @@ function decryptPreKey(store, senderJid, ciphertext) {
     remoteIdentity: bufToB64(preKeyMessage.identityKey),
     remoteRegistrationId: preKeyMessage.registrationId,
     skippedKeys: {},
-    processedPreKeyBaseKey: bufToB64(preKeyMessage.baseKey)
+    processedPreKeyBaseKey: baseKeyB64
   };
+
+  var message = decodeSignalMessage(preKeyMessage.message);
   if (replayedPreKey) {
-    return decryptWithSession(store, senderJid, session, decodeSignalMessage(preKeyMessage.message), true, true);
+    // Decrypt-only replay: never replace the live session or consume keys.
+    return decryptWithSession(store, senderJid, session, message, true, true);
   }
-  store.sessions[addressKey(senderJid)] = session;
+
+  // Everything below happens only after the message authenticated, so a forged
+  // prekey message cannot burn a one-time prekey or install a broken session.
+  var plaintext = decryptWithSession(store, senderJid, session, message, true, true);
+  if (oneTime && store.takePreKey) store.takePreKey(preKeyMessage.preKeyId);
+  store.sessions[key] = session;
   store.identities[preKeyMessage.identityKey.toString("base64")] = 1;
   if (store.save) store.save();
-
-  return decryptWithSession(store, senderJid, session, decodeSignalMessage(preKeyMessage.message), true);
-}
-
-function decryptMessageWithSession(store, senderJid, session, message) {
-  return decryptWithSession(store, senderJid, session, message, false);
+  return plaintext;
 }
 
 function decryptMessage(store, senderJid, ciphertext) {
   var session = store.sessions[addressKey(senderJid)];
-  if (!session) throw new Error("No session for " + senderJid);
-  return decryptMessageWithSession(store, senderJid, session, decodeSignalMessage(ciphertext));
+  if (!session) {
+    throw signalError(
+      "E2EE_NO_SESSION",
+      "No session for " + senderJid,
+      { senderJid: senderJid }
+    );
+  }
+  return decryptAndCommit(store, senderJid, session, decodeSignalMessage(ciphertext));
+}
+
+// `pendingPreKey` values are stored as base64 strings so a session that is
+// persisted before its first send still serialises correctly. Older stores may
+// hold Buffers (which JSON turns into `{type:"Buffer",data:[...]}`).
+function pendingKeyBytes(value, label) {
+  if (Buffer.isBuffer(value)) return value;
+  if (typeof value === "string") return Buffer.from(value, "base64");
+  if (value && value.type === "Buffer" && Array.isArray(value.data)) return Buffer.from(value.data);
+  throw signalError("E2EE_INVALID_SESSION", "Stored session has an invalid " + label);
 }
 
 function encodePreKeySignalMessage(session, signalMessage) {
@@ -350,8 +516,8 @@ function encodePreKeySignalMessage(session, signalMessage) {
     writer.varint(1, pending.preKeyId);
   }
   writer
-    .bytes(2, pending.baseKey)
-    .bytes(3, pending.identityKey)
+    .bytes(2, pendingKeyBytes(pending.baseKey, "pending base key"))
+    .bytes(3, pendingKeyBytes(pending.identityKey, "pending identity key"))
     .bytes(4, signalMessage)
     .varint(5, pending.registrationId)
     .varint(6, pending.signedPreKeyId);
@@ -367,25 +533,65 @@ function saveSession(store, jid, session) {
   if (store.save) store.save();
 }
 
+function normalizeBundlePublicKey(value) {
+  if (!Buffer.isBuffer(value)) return null;
+  if (value.length === 33) return value[0] === 5 ? value : null;
+  if (value.length === 32) return concatPublicKey(value);
+  return null;
+}
+
 function verifyBundleSignature(bundle) {
-  if (!bundle.signedPreKey.signature) return true;
-  return cryptoUtils.xeddsaVerify(
-    bundle.identityKey,
-    bundle.signedPreKey.publicKey,
-    bundle.signedPreKey.signature
-  );
+  if (!bundle || !bundle.signedPreKey || !bundle.signedPreKey.signature) return false;
+  var publicKey = normalizeBundlePublicKey(bundle.signedPreKey.publicKey);
+  if (!publicKey) return false;
+  return cryptoUtils.xeddsaVerify(bundle.identityKey, publicKey, bufferFromSignature(bundle.signedPreKey.signature));
+}
+
+function bufferFromSignature(signature) {
+  if (Buffer.isBuffer(signature)) return signature;
+  if (typeof signature === "string") return Buffer.from(signature, "base64");
+  if (signature && signature.type === "Buffer" && Array.isArray(signature.data)) return Buffer.from(signature.data);
+  return Buffer.alloc(0);
 }
 
 function establishSession(store, jid, bundle) {
-  if (!verifyBundleSignature(bundle)) {
-    throw new Error("Invalid signed prekey signature for " + jid);
+  if (!bundle || !Buffer.isBuffer(bundle.identityKey) || bundle.identityKey.length !== 32) {
+    throw signalError("E2EE_INVALID_BUNDLE", "Prekey bundle for " + jid + " has no valid identity key");
   }
+  var signedPreKeyPublic = normalizeBundlePublicKey(bundle.signedPreKey && bundle.signedPreKey.publicKey);
+  if (!signedPreKeyPublic) {
+    throw signalError("E2EE_INVALID_BUNDLE", "Prekey bundle for " + jid + " has no valid signed prekey");
+  }
+  if (!bundle.signedPreKey.signature) {
+    throw signalError("E2EE_INVALID_BUNDLE", "Prekey bundle for " + jid + " has no signed prekey signature");
+  }
+  if (!verifyBundleSignature(bundle)) {
+    throw signalError("E2EE_INVALID_BUNDLE_SIGNATURE", "Invalid signed prekey signature for " + jid);
+  }
+  var preKeyPublic = null;
+  if (bundle.preKey && bundle.preKey.publicKey) {
+    preKeyPublic = normalizeBundlePublicKey(bundle.preKey.publicKey);
+    if (!preKeyPublic) {
+      throw signalError("E2EE_INVALID_BUNDLE", "Prekey bundle for " + jid + " has an invalid one-time prekey");
+    }
+  }
+  var normalizedBundle = {
+    registrationId: bundle.registrationId,
+    deviceId: bundle.deviceId,
+    identityKey: bundle.identityKey,
+    signedPreKey: {
+      keyId: bundle.signedPreKey.keyId,
+      publicKey: signedPreKeyPublic,
+      signature: bufferFromSignature(bundle.signedPreKey.signature)
+    },
+    preKey: preKeyPublic ? { keyId: bundle.preKey.keyId, publicKey: preKeyPublic } : null
+  };
   var identity = store.identityKeyPair;
   var base = cryptoUtils.generateKeyPair();
   var ratchet = cryptoUtils.generateKeyPair();
-  var master = deriveMasterSecret(identity.priv, base.priv, bundle);
+  var master = deriveMasterSecret(identity.priv, base.priv, normalizedBundle);
   var derived = cryptoUtils.hkdf(master, ZERO32, Buffer.from("WhisperText"), 64);
-  var chain = createChain(derived.subarray(0, 32), bundle.signedPreKey.publicKey.subarray(1), ratchet.priv);
+  var chain = createChain(derived.subarray(0, 32), normalizedBundle.signedPreKey.publicKey.subarray(1), ratchet.priv);
   var session = {
     rootKey: bufToB64(chain.rootKey),
     senderRatchetPriv: bufToB64(ratchet.priv),
@@ -393,19 +599,19 @@ function establishSession(store, jid, bundle) {
     senderChainKey: bufToB64(chain.chainKey),
     senderCounter: 0,
     previousCounter: 0,
-    remoteRatchetKey: bufToB64(bundle.signedPreKey.publicKey.subarray(1)),
-    remoteIdentity: bufToB64(bundle.identityKey),
-    remoteRegistrationId: bundle.registrationId,
+    remoteRatchetKey: bufToB64(normalizedBundle.signedPreKey.publicKey.subarray(1)),
+    remoteIdentity: bufToB64(normalizedBundle.identityKey),
+    remoteRegistrationId: normalizedBundle.registrationId,
     pendingPreKey: {
-      preKeyId: bundle.preKey ? bundle.preKey.keyId : null,
-      signedPreKeyId: bundle.signedPreKey.keyId,
-      baseKey: concatPublicKey(base.pub),
-      identityKey: concatPublicKey(identity.pub),
+      preKeyId: normalizedBundle.preKey ? normalizedBundle.preKey.keyId : null,
+      signedPreKeyId: normalizedBundle.signedPreKey.keyId,
+      baseKey: bufToB64(concatPublicKey(base.pub)),
+      identityKey: bufToB64(concatPublicKey(identity.pub)),
       registrationId: store.registrationId
     }
   };
-  if (store.identities[bundle.identityKey.toString("base64")] === undefined) {
-    store.identities[bundle.identityKey.toString("base64")] = 1;
+  if (store.identities[normalizedBundle.identityKey.toString("base64")] === undefined) {
+    store.identities[normalizedBundle.identityKey.toString("base64")] = 1;
   }
   saveSession(store, jid, session);
   return session;
@@ -413,7 +619,7 @@ function establishSession(store, jid, bundle) {
 
 function encrypt(store, jid, plaintext) {
   var session = store.sessions[addressKey(jid)];
-  if (!session) throw new Error("No session with " + jid);
+  if (!session) throw signalError("E2EE_NO_SESSION", "No session with " + jid);
   var chain = advanceChainKey(b64ToBuf(session.senderChainKey));
   var keys = deriveMessageKeys(chain.messageKey);
   var ciphertext = cryptoUtils.aesCbcEncrypt(keys.cipherKey, keys.iv, plaintext);
@@ -457,5 +663,7 @@ module.exports = {
   decryptMessage: decryptMessage,
   decryptPreKey: decryptPreKey,
   decodePreKeySignalMessage: decodePreKeySignalMessage,
+  describePreKeyMessage: describePreKeyMessage,
+  MAX_SKIP: MAX_SKIP,
   MESSAGE_VERSION: MESSAGE_VERSION
 };
