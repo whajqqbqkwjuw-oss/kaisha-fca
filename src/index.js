@@ -12,11 +12,13 @@
  * @version 1.2.0
  */
 
+const path = require('node:path');
 const { createLogger } = require('./logger');
 const { createHttpClient } = require('./http');
 const { createSession, loadFromAppState } = require('./session');
 const { loginWithCredentials, loginWithAppState } = require('./login');
 const { createMqttManager } = require('./mqtt');
+const { createE2EEAdapter } = require('./e2ee/adapter');
 const { createAPI } = require('./api');
 const { attachListener } = require('./listener');
 const { KaishaEventEmitter } = require('./events');
@@ -45,6 +47,7 @@ const errors = require('./errors');
  * @property {import('./health').HealthMonitorInstance} health
  * @property {import('./request').RequestManager}   request
  * @property {function(): Promise<void>}            listen
+ * @property {function(): Promise<object>}           connectE2EE
  * @property {function(): void}                     disconnect
  * @property {function(): boolean}                  isConnected
  * @property {function(import('./plugins').KaishaPlugin, object=): Promise<void>} use
@@ -139,6 +142,71 @@ async function login(credentials, configOverrides = {}) {
     maxReconnectAttempts: cfg.maxReconnectAttempts,
     reconnectBaseDelay: cfg.reconnectBaseDelay,
   });
+
+  const e2eeAdapter = cfg.e2eeEnabled
+    ? createE2EEAdapter({
+        session,
+        httpClient,
+        logger: logger.child('E2EE'),
+        devicePath: path.resolve(cfg.e2eeDevicePath),
+      })
+    : null;
+  let e2eeConnectPromise = null;
+  let e2eeReconnectTimer = null;
+  let shuttingDown = false;
+
+  function forwardE2EEEvent(err, event) {
+    if (err) {
+      emitter.emit('e2ee:error', err);
+      return;
+    }
+    if (!event || typeof event.type !== 'string') return;
+    if (event.type === 'message') {
+      emitter.emit('message', event);
+    } else if (event.type === 'message_reaction') {
+      emitter.emit('message:react', { ...event, type: 'message:react' });
+    } else if (event.type === 'message_edit') {
+      emitter.emit('message:edit', event);
+    } else if (event.type === 'message_unsend') {
+      const normalized = { ...event, type: 'message:unsend' };
+      emitter.emit('message:unsend', normalized);
+      emitter.emit('unsend', normalized);
+    }
+  }
+
+  function connectE2EE() {
+    if (!e2eeAdapter) {
+      return Promise.reject(new Error('E2EE support is disabled by config.e2eeEnabled'));
+    }
+    if (e2eeConnectPromise) return e2eeConnectPromise;
+
+    e2eeAdapter.context.globalCallback = forwardE2EEEvent;
+    e2eeConnectPromise = e2eeAdapter.client.connect().then((info) => {
+      emitter.emit('e2ee:connected', info);
+      return info;
+    }).catch((err) => {
+      e2eeConnectPromise = null;
+      emitter.emit('e2ee:error', err);
+      throw err;
+    });
+    return e2eeConnectPromise;
+  }
+
+  if (e2eeAdapter) {
+    e2eeAdapter.client.onDisconnect = (err) => {
+      if (shuttingDown) return;
+      e2eeConnectPromise = null;
+      emitter.emit('e2ee:error', err);
+      if (e2eeReconnectTimer) clearTimeout(e2eeReconnectTimer);
+      e2eeReconnectTimer = setTimeout(() => {
+        e2eeReconnectTimer = null;
+        connectE2EE().catch((reconnectError) => {
+          logger.warn('E2EE reconnect failed:', reconnectError.message);
+        });
+      }, 5_000);
+      if (typeof e2eeReconnectTimer.unref === 'function') e2eeReconnectTimer.unref();
+    };
+  }
 
   const syncState = {
     sequenceID: null,
@@ -249,6 +317,7 @@ async function login(credentials, configOverrides = {}) {
 
   /** @returns {Promise<void>} */
   function listen() {
+    shuttingDown = false;
     return new Promise((resolve, reject) => {
       let settled = false;
 
@@ -257,6 +326,11 @@ async function login(credentials, configOverrides = {}) {
         settled = true;
         if (hc.enabled) healthMonitor.start();
         emitter.emit('ready');
+        if (e2eeAdapter) {
+          connectE2EE().catch((err) => {
+            logger.warn('E2EE connection failed; regular MQTT listening remains active:', err.message);
+          });
+        }
         resolve();
       };
 
@@ -320,6 +394,14 @@ async function login(credentials, configOverrides = {}) {
   }
 
   function disconnect() {
+    shuttingDown = true;
+    if (e2eeReconnectTimer) clearTimeout(e2eeReconnectTimer);
+    e2eeReconnectTimer = null;
+    if (e2eeAdapter) {
+      e2eeAdapter.context.globalCallback = null;
+      e2eeAdapter.client.disconnect();
+    }
+    e2eeConnectPromise = null;
     healthMonitor.stop();
     mqttManager.disconnect();
     requestManager.clearCache();
@@ -345,6 +427,7 @@ async function login(credentials, configOverrides = {}) {
     health: healthMonitor,
     request: requestManager,
     listen,
+    connectE2EE,
     disconnect,
     isConnected: mqttManager.isConnected,
     use,
