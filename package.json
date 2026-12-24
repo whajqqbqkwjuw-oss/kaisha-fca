@@ -42,7 +42,7 @@
     "verify": "node -e \"const k=require('.');console.log('Exports OK:',Object.keys(k).sort().join(', '));\"",
     "lint": "node scripts/check-syntax.js",
     "test": "node --test test/*.test.js",
-    "test:unit": "node --test test/core.test.js test/cookies.test.js test/mqtt-transport.test.js test/sync-queue.test.js test/e2ee.test.js",
+    "test:unit": "node --test test/core.test.js test/cookies.test.js test/mqtt-transport.test.js test/sync-queue.test.js test/e2ee.test.js test/e2ee-adapter.test.js",
     "test:integration": "node --test test/integration.test.js",
     "start": "node server.js"
   },
