@@ -12,3 +12,4 @@ session.json
 Thumbs.db
 coverage/
 dist/
+.kaisha/
