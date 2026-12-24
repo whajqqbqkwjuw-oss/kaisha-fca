@@ -129,17 +129,53 @@ test('E2EE prekey upload waits for server acknowledgment and verifies server cou
     client.socket = { sendFrame(frame) { sentFrames.push(Buffer.from(frame)); } };
     client.getServerPreKeyCount = async () => 50;
 
+    const signedPreKeyId = store.signedPreKey.id;
     const upload = client.uploadPreKeys(50);
     const requestIds = Object.keys(client.pendingIQs);
     assert.equal(requestIds.length, 1);
     assert.equal(sentFrames.length, 1);
-    assert.equal(store.signedPreKey.id, 2);
-    assert.equal(DeviceStore.fromFile(file).getSignedPreKeyById(2).priv, store.signedPreKey.priv);
+    // A fresh signed prekey is not rotated just to publish it, and its private
+    // half is already persisted before the request leaves the process.
+    assert.equal(store.signedPreKey.id, signedPreKeyId);
+    assert.equal(DeviceStore.fromFile(file).getSignedPreKeyById(signedPreKeyId).priv, store.signedPreKey.priv);
+    assert.equal(store.uploadedSignedPreKeyId, null, 'no acknowledgment yet');
 
     client.handleIQ({ tag: 'iq', attrs: { id: requestIds[0], type: 'result' }, content: [] });
     const result = await upload;
-    assert.deepEqual(result, { uploaded: 50, signedPreKeyId: 2, serverPreKeyCount: 50 });
+    assert.deepEqual(result, {
+      uploaded: 50,
+      signedPreKeyId,
+      serverPreKeyCount: 50,
+      serverCountVerified: true,
+      rotated: false,
+    });
+    assert.equal(store.uploadedSignedPreKeyId, signedPreKeyId);
+    assert.equal(DeviceStore.fromFile(file).uploadedSignedPreKeyId, signedPreKeyId);
     assert.equal(Object.keys(client.pendingIQs).length, 0);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('E2EE prekey upload rotates only when explicitly asked to', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-e2ee-upload-rotate-'));
+  const file = path.join(directory, 'e2ee_device.json');
+  try {
+    const store = DeviceStore.fromFile(file);
+    const client = new e2eeClient.E2EEClient({ globalOptions: {} }, {});
+    client.store = store;
+    client.socket = { sendFrame() {} };
+    client.getServerPreKeyCount = async () => 50;
+    client.requestIQ = async () => ({ attrs: { type: 'result' } });
+
+    const original = store.signedPreKey;
+    const result = await client.uploadPreKeys(10, { rotateSignedPreKey: true });
+
+    assert.equal(result.signedPreKeyId, original.id + 1);
+    assert.equal(result.rotated, true);
+    assert.equal(store.getSignedPreKeyById(original.id).priv, original.priv, 'the old key stays available');
+    assert.equal(DeviceStore.fromFile(file).getSignedPreKeyById(original.id).priv, original.priv);
+    assert.equal(store.uploadedSignedPreKeyId, original.id + 1);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
