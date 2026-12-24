@@ -16,11 +16,12 @@
 const axios = require('axios');
 const { serializeCookies, parseCookies, sleep, exponentialBackoff } = require('./utils');
 const { NetworkError } = require('./errors');
+const { parseSetCookie, cookieHeader, normalizeCookieRecord } = require('./cookies');
 
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
   'AppleWebKit/537.36 (KHTML, like Gecko) ' +
-  'Chrome/125.0.0.0 Safari/537.36';
+  'Chrome/138.0.0.0 Safari/537.36';
 
 /** @type {Readonly<Record<string,string>>} */
 const BASE_HEADERS = Object.freeze({
@@ -57,6 +58,7 @@ const BASE_HEADERS = Object.freeze({
  */
 function createHttpClient({
   cookies    = {},
+  cookieDetails = [],
   userAgent  = DEFAULT_USER_AGENT,
   timeout    = 30_000,
   maxRetries = 3,
@@ -64,6 +66,8 @@ function createHttpClient({
   logger,
 } = {}) {
   const jar = Object.assign(Object.create(null), cookies);
+  const records = (Array.isArray(cookieDetails) ? cookieDetails : []).map((c) => normalizeCookieRecord(c)).filter(Boolean);
+  let legacyCookieMode = records.length === 0 && Object.keys(jar).length > 0;
 
   const instance = axios.create({
     timeout,
@@ -78,8 +82,19 @@ function createHttpClient({
   function absorbCookies(res) {
     const raw = res.headers['set-cookie'];
     if (!raw) return;
-    const parsed = parseCookies(Array.isArray(raw) ? raw : [raw]);
-    Object.assign(jar, parsed);
+    const requestUrl = res.config?.url;
+    for (const header of (Array.isArray(raw) ? raw : [raw])) {
+      const record = parseSetCookie(header, requestUrl);
+      if (!record) continue;
+      const index = records.findIndex((item) => item.name === record.name && item.domain === record.domain && item.path === record.path);
+      if (record.expires !== null && record.expires <= Date.now()) {
+        if (index !== -1) records.splice(index, 1);
+        delete jar[record.name];
+      } else {
+        if (index === -1) records.push(record); else records[index] = record;
+        jar[record.name] = record.value;
+      }
+    }
   }
 
   /**
@@ -89,7 +104,9 @@ function createHttpClient({
    * @returns {Promise<import('axios').AxiosResponse>}
    */
   async function request(config) {
-    const cookieStr = serializeCookies(jar);
+    const cookieStr = legacyCookieMode
+      ? serializeCookies(jar)
+      : (records.length ? cookieHeader(records, config.url) : '');
     const headers   = {
       ...BASE_HEADERS,
       'user-agent': userAgent,
@@ -146,11 +163,16 @@ function createHttpClient({
 
   /** @returns {Record<string,string>} */
   const getCookies = () => Object.assign(Object.create(null), jar);
+  const getCookieRecords = () => records.map((record) => ({ ...record }));
+  const setCookies = (c) => { Object.assign(jar, c); legacyCookieMode = records.length === 0 && Object.keys(jar).length > 0; };
+  const setCookieRecords = (values) => {
+    if (!Array.isArray(values)) throw new TypeError('cookie records must be an array');
+    records.splice(0, records.length, ...values.map((item) => normalizeCookieRecord(item)).filter(Boolean));
+    legacyCookieMode = false;
+    for (const record of records) jar[record.name] = record.value;
+  };
 
-  /** @param {Record<string,string>} c */
-  const setCookies = (c) => Object.assign(jar, c);
-
-  return { get, post, request, getCookies, setCookies };
+  return { get, post, request, getCookies, getCookieRecords, setCookies, setCookieRecords };
 }
 
 module.exports = { createHttpClient, DEFAULT_USER_AGENT };
