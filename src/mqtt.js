@@ -931,10 +931,10 @@ function createMqttManager(
    * Creates the WebSocket connection to the Messenger MQTT broker.
    *
    * Cookies are serialised from the session and sent as the Cookie header.
-   * The WebSocket origin and referer headers are set to messenger.com.
+   * The WebSocket origin and referer headers match the Facebook web client.
    *
    * @param {number} sessionNumber - Random large integer for ?sid= and username `s`.
-   * @param {string} clientGUID   - Persistent Messenger client ID for ?cid= and username `d`.
+   * @param {string} clientGUID   - Persistent client identifier in username `d`.
    * @returns {WebSocket}
    */
   function createWebSocket(sessionNumber, clientGUID) {
@@ -954,7 +954,7 @@ function createMqttManager(
 
     /*
      * sid = random session number (matches `s` in username JSON)
-     * cid = UUID (matches `d` in username JSON)
+     * clientGUID is carried in username `d` only.
      */
     const mqttUrl = buildMqttUrl(sessionNumber);
 
