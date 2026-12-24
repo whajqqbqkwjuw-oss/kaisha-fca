@@ -457,6 +457,10 @@ For a live listener check using a local `appstate.json` file, run:
 node examples/e2ee-listener.js
 ```
 
+Send `kaisha e2ee test` from another account in a one-to-one encrypted
+conversation. The example should log the decrypted message and send the
+encrypted reply `Kaisha E2EE reply successful.`.
+
 The example registers event handlers before starting the listener and never
 prints the AppState cookies. Keep `appstate.json` out of Git.
 
