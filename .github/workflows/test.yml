@@ -1,0 +1,26 @@
+name: Kaisha FCA Tests
+
+on:
+  push:
+    branches: [main, "test/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.x"
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund --engine-strict=false
+      - name: Verify package exports
+        run: npm run verify
+      - name: Check source syntax
+        run: npm run lint
+      - name: Run offline unit tests
+        run: npm run test:unit
