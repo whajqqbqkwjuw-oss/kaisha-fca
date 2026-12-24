@@ -21,24 +21,20 @@ module.exports = function createWebSocketStream(url, options = {}) {
       if (socket.readyState === WebSocket.CONNECTING) {
         let completed = false;
         const finishBeforeOpen = (error) => {
-          if (completed) return;
+          if (completed || stream.destroyed) return;
           completed = true;
           socket.off('open', onOpen);
-          socket.off('error', onError);
           socket.off('close', onClose);
           callback(error);
         };
         const onOpen = () => {
-          if (completed) return;
+          if (completed || stream.destroyed) return;
           completed = true;
-          socket.off('error', onError);
           socket.off('close', onClose);
           send();
         };
-        const onError = (error) => finishBeforeOpen(error);
         const onClose = () => finishBeforeOpen(new Error('E2EE WebSocket closed before write'));
         socket.once('open', onOpen);
-        socket.once('error', onError);
         socket.once('close', onClose);
         return;
       }
