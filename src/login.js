@@ -258,7 +258,7 @@ async function loginWithAppState(appstate, httpClient, logger) {
   const session = createSession({
     cookies:   currentCookies,
     userID,
-    clientID:  randomString(20),
+    clientID:  createClientID(),
     dtsg,
     fbDtsgAg,
     siteData,
