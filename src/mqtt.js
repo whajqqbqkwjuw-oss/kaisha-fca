@@ -26,6 +26,7 @@ const WebSocket = require('ws');
 const crypto = require('crypto');
 const dns = require('dns');
 const { sleep, randomInt } = require('./utils');
+const { cookieHeader } = require('./cookies');
 
 const MQTT_HOST = 'wss://edge-chat.messenger.com/chat';
 
@@ -939,10 +940,12 @@ function createMqttManager(
         ? session.data.cookies
         : {};
 
-    const cookieString = Object.entries(cookies)
-      .filter(([, value]) => value !== undefined && value !== null)
-      .map(([key, value]) => `${key}=${String(value)}`)
-      .join('; ');
+    const cookieString = Array.isArray(session?.data?.cookieDetails) && session.data.cookieDetails.length > 0
+      ? cookieHeader(session.data.cookieDetails, MQTT_HOST)
+      : Object.entries(cookies)
+          .filter(([, value]) => value !== undefined && value !== null)
+          .map(([key, value]) => `${key}=${String(value)}`)
+          .join('; ');
 
     /*
      * sid = random session number (matches `s` in username JSON)
