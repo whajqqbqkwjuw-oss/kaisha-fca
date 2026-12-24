@@ -17,10 +17,33 @@ Versioning: [Semantic Versioning](https://semver.org/).
   `serverPreKeyCount` is `null` when the server count could not be verified.
 - `e2ee:error` may now be emitted with `nonFatal = true` and `code =
   'E2EE_PREKEY_SYNC_FAILED'` while the socket stays connected.
+- `engines.node` is now `>=26.7.0 <27.0.0` instead of the exact pin `26.7.0`.
+  The baseline is unchanged; `26.7.0` is still what CI pins, and the newest
+  `26.x` release is tested beside it.
+- Publishing and pool size are reported separately: `prekeySynchronized` means
+  the signed prekey is acknowledged server-side, while `prekeyPool`,
+  `prekeyPoolHealthy` and `prekeySync.pool` describe the one-time pool
+  (`true` / `false` / `null` for "could not read"). `E2EE_PREKEY_COUNT_LOW` is no
+  longer thrown; a verified low pool is reported, never hidden.
 
 ### Fixed
 
 #### Prekey synchronization
+- Every upload now carries a **full one-time batch**, including an upload that
+  only exists to publish the signed prekey. The previous behaviour uploaded a
+  single one-time key in that case, which could leave the server pool at one key
+  and then fail synchronization with "server count is still below 5 (reported
+  1)" even though the upload had been acknowledged.
+- The server count is re-read a bounded number of times after an acknowledgment
+  before a low pool is reported, because the acknowledgment and the pool count
+  are separate server-side reads.
+- `PreKeyLow` notifications from the server now trigger a full-batch
+  replenishment on the presence of `<count>`, matching how WhatsApp Web and the
+  reference client behave, rate-limited so a burst of notifications cannot
+  generate batches back to back.
+- Prekey bundle parsing tolerates short `<registration>`/`<id>` values (leading
+  zero bytes stripped) instead of throwing a range error, and IQ errors carry the
+  server's error node in the rejection message.
 - `getServerPreKeyCount()` rejects with `E2EE_PREKEY_COUNT_UNAVAILABLE` instead
   of returning `0`, so a network or IQ error can no longer be mistaken for an
   empty prekey pool.

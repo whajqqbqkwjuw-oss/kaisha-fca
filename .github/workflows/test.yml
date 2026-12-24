@@ -9,13 +9,19 @@ on:
 jobs:
   unit-tests:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The declared engine range (>=26.7.0 <27) is exercised at the baseline
+        # and at the newest 26.x release, so the range is verified, not assumed.
+        node-version: ["26.7.0", "26.x"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "26.7.0"
+          node-version: ${{ matrix.node-version }}
       - name: Install dependencies
         run: npm install --no-audit --no-fund
       - name: Verify package exports

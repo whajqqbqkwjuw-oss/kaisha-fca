@@ -21,6 +21,10 @@ var WS_USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
 var FB_MESSAGE_APPLICATION_VERSION = 2;
 var FB_CONSUMER_MESSAGE_VERSION = 1;
+// The server asks for a refill once the pool drops below MIN_PREKEY_COUNT.
+// WhatsApp Web uploads 812 keys up front; a listener needs far fewer sessions than
+// a browser tab, so the batch stays at 50 to keep the IQ and the store small. The
+// batch is always uploaded in full, never trimmed to fill a gap.
 var MIN_PREKEY_COUNT = 5;
 var PREKEY_UPLOAD_COUNT = 50;
 // A signed prekey is re-published only when it was replaced, or when it is old
@@ -30,6 +34,14 @@ var SIGNED_PREKEY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 var PREKEY_SYNC_MAX_ATTEMPTS = 3;
 var PREKEY_SYNC_BACKOFF_MS = [0, 1000, 4000];
 var PREKEY_COUNT_TIMEOUT_MS = 5000;
+// An upload acknowledgment and the server-held pool count are two separate
+// server-side operations, so the count is observed a bounded number of times
+// before a low pool is reported.
+var PREKEY_POOL_OBSERVATION_ATTEMPTS = 3;
+var PREKEY_POOL_OBSERVATION_DELAY_MS = 750;
+// The server drives replenishment with PreKeyLow notifications; a short floor
+// prevents a burst of notifications from generating batches back to back.
+var PREKEY_NOTIFICATION_MIN_INTERVAL_MS = 30000;
 var PREKEY_UPLOAD_TIMEOUT_MS = 15000;
 var MAX_RETRY_RECEIPTS_PER_MESSAGE = 3;
 var MAX_TRACKED_MESSAGE_IDS = 500;
@@ -406,6 +418,8 @@ function E2EEClient(ctx, defaultFuncs) {
   this.prekeySyncPromise = null;
   this.prekeyUploadPromise = null;
   this.prekeyState = null;
+  // When the last PreKeyLow notification was acted on (bounded replenishment rate).
+  this.lastPreKeyLowAt = null;
   this.retryReceipts = {};
   this.retryReceiptOrder = [];
   this.stats = { decrypted: 0, decryptFailures: 0, retryReceiptsSent: 0, prekeySyncs: 0, prekeyUploads: 0 };
@@ -770,6 +784,13 @@ function collectNodes(node, tag, out) {
   return out;
 }
 
+// Big-endian read that tolerates a short buffer, matching the reference client:
+// some servers send ids/registration values with leading zero bytes stripped.
+function readUIntTolerant(buf, maxBytes) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) return 0;
+  return buf.readUIntBE(0, Math.min(buf.length, maxBytes));
+}
+
 function parsePreKeyBundle(userNode, jid, keyScope) {
   var keyNode = binary.findDescendant(keyScope || userNode, "key");
   if (!keyNode) {
@@ -790,8 +811,7 @@ function parsePreKeyBundle(userNode, jid, keyScope) {
   var signedValue = binary.findChild(skey, "value");
   var signedSig = binary.findChild(skey, "signature");
   var readId = function(node) {
-    if (!node || !Buffer.isBuffer(node.content) || node.content.length === 0) return 0;
-    return node.content.readUIntBE(0, Math.min(node.content.length, 3));
+    return node ? readUIntTolerant(node.content, 3) : 0;
   };
   var prefixed = function(node) {
     var buf = Buffer.from(node.content);
@@ -799,7 +819,7 @@ function parsePreKeyBundle(userNode, jid, keyScope) {
   };
   var parsed = signal.parseJid(jid);
   var bundle = {
-    registrationId: registration.content.readUInt32BE(0),
+    registrationId: readUIntTolerant(Buffer.isBuffer(registration.content) ? registration.content : null, 4),
     deviceId: parsed.device,
     identityKey: Buffer.from(identity.content),
     signedPreKey: {
@@ -874,10 +894,43 @@ function isTransientSyncError(err) {
   return /timeout|not connected|closed|ECONN|socket/i.test(String(err.message || ""));
 }
 
-// Publishes one-time prekeys and/or the current signed prekey and waits for the
+// Reads the server-held one-time prekey count, retrying a low reading a bounded
+// number of times: the acknowledgment of an upload and the pool count are
+// distinct server-side reads and may be observed out of order.
+E2EEClient.prototype.observeServerPreKeyCount = function(attempts) {
+  var self = this;
+  var maxAttempts = Number(attempts) > 0 ? Number(attempts) : PREKEY_POOL_OBSERVATION_ATTEMPTS;
+  var attempt = 0;
+  function read() {
+    attempt += 1;
+    return self.getServerPreKeyCount().then(
+      function(count) {
+        if (count >= MIN_PREKEY_COUNT || attempt >= maxAttempts) {
+          return { count: count, verified: true, attempts: attempt };
+        }
+        return delay(PREKEY_POOL_OBSERVATION_DELAY_MS * attempt).then(read);
+      },
+      function(err) {
+        return {
+          count: null,
+          verified: false,
+          attempts: attempt,
+          errorCode: err.code || "E2EE_PREKEY_COUNT_UNAVAILABLE"
+        };
+      }
+    );
+  }
+  return read();
+};
+
+// Publishes one-time prekeys and the current signed prekey and waits for the
 // server's acknowledgment. Private material is persisted by the store before the
 // request is sent; the local "uploaded" marker is written only after the
 // acknowledgment arrives.
+//
+// The batch is always a full one: an upload that carries the signed prekey must
+// not be able to leave the one-time pool smaller than the target, and a partial
+// upload cannot be assumed to be additive server-side.
 E2EEClient.prototype.uploadPreKeys = function(count, options) {
   var self = this;
   if (this.prekeyUploadPromise) return this.prekeyUploadPromise;
@@ -891,6 +944,7 @@ E2EEClient.prototype.uploadPreKeys = function(count, options) {
   }
 
   var opts = options || {};
+  var batchSize = Number(count) > 0 ? Number(count) : PREKEY_UPLOAD_COUNT;
   var rotated = false;
   var signed;
   if (opts.rotateSignedPreKey === true) {
@@ -909,7 +963,7 @@ E2EEClient.prototype.uploadPreKeys = function(count, options) {
     return Promise.reject(clientError("E2EE_DEVICE_STORE_INVALID", "Device store has no signed prekey to upload"));
   }
 
-  var preKeys = this.store.generatePreKeys(count);
+  var preKeys = this.store.generatePreKeys(batchSize);
   var iq = encodePreKeyUpload(
     this.nextId("pk-"),
     this.store.registrationId,
@@ -935,38 +989,37 @@ E2EEClient.prototype.uploadPreKeys = function(count, options) {
       "Prekey upload acknowledged: signed prekey " + signed.id +
         (rotated ? " (rotated)" : " (reused)") + ", one-time prekeys " + preKeys.length + "."
     );
-    return self.getServerPreKeyCount().then(
-      function(serverCount) {
-        if (serverCount < MIN_PREKEY_COUNT) {
-          throw clientError(
-            "E2EE_PREKEY_COUNT_LOW",
-            "E2EE prekey upload was acknowledged but the server still reports " + serverCount +
-              " prekeys (minimum " + MIN_PREKEY_COUNT + ")"
-          );
-        }
-        return {
-          uploaded: preKeys.length,
-          signedPreKeyId: signed.id,
-          serverPreKeyCount: serverCount,
-          serverCountVerified: true,
-          rotated: rotated
-        };
-      },
-      function(countError) {
+    return self.observeServerPreKeyCount().then(function(pool) {
+      var result = {
+        uploaded: preKeys.length,
+        signedPreKeyId: signed.id,
+        serverPreKeyCount: pool.count,
+        serverCountVerified: pool.verified,
+        prekeyPoolHealthy: pool.verified ? pool.count >= MIN_PREKEY_COUNT : null,
+        countErrorCode: pool.verified ? null : pool.errorCode || "E2EE_PREKEY_COUNT_UNAVAILABLE",
+        poolObservedAttempts: pool.attempts,
+        rotated: rotated
+      };
+      if (!pool.verified) {
         log.warn(
           "e2ee",
-          "Prekey upload acknowledged, but the server prekey count could not be verified: " + countError.message
+          "Prekey upload acknowledged, but the server prekey count could not be verified (" +
+            (pool.errorCode || "E2EE_PREKEY_COUNT_UNAVAILABLE") + "). The acknowledged signed prekey is still usable."
         );
-        return {
-          uploaded: preKeys.length,
-          signedPreKeyId: signed.id,
-          serverPreKeyCount: null,
-          serverCountVerified: false,
-          countErrorCode: countError.code || "E2EE_PREKEY_COUNT_UNAVAILABLE",
-          rotated: rotated
-        };
+      } else if (!result.prekeyPoolHealthy) {
+        // Deliberately not an error: the signed prekey was acknowledged, so peers
+        // can still open sessions (Signal allows bundles without a one-time
+        // prekey). The low pool is reported so it is never mistaken for healthy,
+        // and replenishment is retried on the server notification and the timer.
+        log.warn(
+          "e2ee",
+          "Prekey upload acknowledged, but the server reports only " + pool.count +
+            " one-time prekeys after uploading " + preKeys.length +
+            " (target >= " + MIN_PREKEY_COUNT + "). Replenishment will be retried."
+        );
       }
-    );
+      return result;
+    });
   }).catch(function(err) {
     // A rejected or unanswered upload must never look like a successful one:
     // the marker is untouched here.
@@ -989,8 +1042,9 @@ E2EEClient.prototype.uploadPreKeys = function(count, options) {
   return this.prekeyUploadPromise;
 };
 
-E2EEClient.prototype._syncPreKeysOnce = function() {
+E2EEClient.prototype._syncPreKeysOnce = function(options) {
   var self = this;
+  var force = !!(options && options.force);
   return this.getServerPreKeyCount().then(
     function(count) {
       return { count: count, countKnown: true };
@@ -1010,35 +1064,46 @@ E2EEClient.prototype._syncPreKeysOnce = function() {
     var needsUpload = signedState.needsUpload;
     var needsRotation = self.store.signedPreKeyNeedsRotation(SIGNED_PREKEY_MAX_AGE_MS);
     var poolLow = !info.countKnown || info.count < MIN_PREKEY_COUNT;
-    if (!needsUpload && !needsRotation && !poolLow) {
+    if (!needsUpload && !needsRotation && !poolLow && !force) {
       return {
         action: "none",
+        uploaded: 0,
         signedPreKeyId: signedState.currentId,
         serverPreKeyCount: info.count,
-        serverCountVerified: info.countKnown,
-        prekeyPoolHealthy: true
+        serverCountVerified: true,
+        prekeyPoolHealthy: true,
+        pool: { healthy: true, count: info.count, verified: true }
       };
     }
-    var count = poolLow ? PREKEY_UPLOAD_COUNT : 1;
     var action = needsRotation
       ? "rotate-and-upload"
-      : poolLow
-        ? "replenish"
-        : "upload-signed-prekey";
+      : needsUpload
+        ? "upload-signed-prekey"
+        : "replenish";
     log.info(
       "e2ee",
       "Prekey synchronization: " + action + " (signed prekey " + signedState.currentId +
         ", server-acknowledged " + (signedState.serverAcknowledgedId === null ? "unknown" : signedState.serverAcknowledgedId) +
         ", server count " + (info.countKnown ? info.count : "unknown") + ")."
     );
-    return self.uploadPreKeys(count, { rotateSignedPreKey: needsRotation }).then(function(result) {
+    // Always a full batch, including when only the signed prekey is unpublished:
+    // a partial upload must not be able to leave the one-time pool at or below
+    // the minimum while the signed prekey is being published.
+    return self.uploadPreKeys(PREKEY_UPLOAD_COUNT, { rotateSignedPreKey: needsRotation }).then(function(result) {
       return {
         action: action,
         uploaded: result.uploaded,
         signedPreKeyId: result.signedPreKeyId,
         serverPreKeyCount: result.serverPreKeyCount,
         serverCountVerified: result.serverCountVerified,
-        prekeyPoolHealthy: result.serverCountVerified ? true : null
+        prekeyPoolHealthy: result.prekeyPoolHealthy,
+        pool: {
+          healthy: result.prekeyPoolHealthy,
+          count: result.serverPreKeyCount,
+          verified: result.serverCountVerified,
+          observedAttempts: result.poolObservedAttempts,
+          errorCode: result.countErrorCode || null
+        }
       };
     });
   });
@@ -1046,7 +1111,10 @@ E2EEClient.prototype._syncPreKeysOnce = function() {
 
 // Runs at most one synchronization at a time and retries transient failures with
 // backoff. Never reports success for a failed upload: the resolved state carries
-// `synchronized: false` plus the error code.
+// `synchronized: false` plus the error code. The one-time pool verdict is carried
+// alongside (`prekeyPoolHealthy` / `pool`) instead of being folded into
+// `synchronized`, because a published signed prekey is enough for peers to open a
+// session even while the one-time pool is below the target.
 E2EEClient.prototype.syncPreKeys = function(options) {
   var self = this;
   if (this.prekeySyncPromise) return this.prekeySyncPromise;
@@ -1061,19 +1129,25 @@ E2EEClient.prototype.syncPreKeys = function(options) {
   var attempt = 0;
   function run() {
     attempt += 1;
-    return self._syncPreKeysOnce().then(
+    return self._syncPreKeysOnce({ force: opts.force === true }).then(
       function(result) {
         self.stats.prekeySyncs += 1;
+        // "synchronized" means the signed prekey this device publishes is
+        // acknowledged server-side, which is what peers need to open sessions.
+        // The one-time pool is reported separately: a verified low pool is not
+        // hidden, but it does not prevent encrypted traffic either.
         return {
           synchronized: true,
           at: Date.now(),
           attempts: attempt,
           action: result.action,
+          uploaded: result.uploaded,
           signedPreKeyId: result.signedPreKeyId,
           serverAcknowledgedSignedPreKeyId: self.store ? self.store.uploadedSignedPreKeyId : null,
           serverPreKeyCount: result.serverPreKeyCount,
           serverCountVerified: result.serverCountVerified !== false,
-          prekeyPoolHealthy: result.prekeyPoolHealthy,
+          prekeyPoolHealthy: result.prekeyPoolHealthy === undefined ? null : result.prekeyPoolHealthy,
+          pool: result.pool || null,
           error: null
         };
       },
@@ -1382,6 +1456,10 @@ E2EEClient.prototype.getStatus = function() {
     prekeySynchronized: this.prekeyState ? Boolean(this.prekeyState.synchronized) : false,
     prekeySync: this.prekeyState || null,
     serverPreKeyCount: this.prekeyState ? this.prekeyState.serverPreKeyCount : null,
+    // One-time prekey pool: `healthy` is `null` when the server count could not
+    // be read, which is not the same as a low pool.
+    prekeyPool: this.prekeyState && this.prekeyState.pool ? this.prekeyState.pool : null,
+    prekeyPoolHealthy: this.prekeyState ? this.prekeyState.prekeyPoolHealthy : null,
     stats: {
       decrypted: this.stats.decrypted,
       decryptFailures: this.stats.decryptFailures,
@@ -1531,17 +1609,38 @@ E2EEClient.prototype.handleNotification = function(node) {
       if (child.tag === "identity") identityNode = child;
     });
     if (countNode) {
-      var count = parseInt(countNode.attrs.value, 10);
-      // Only a well-formed low count triggers a replenishment; a missing or
-      // unparsable value is not evidence that the pool is empty. The shared
-      // synchronization path deduplicates concurrent requests and never rotates
-      // the signed prekey on its own.
-      if (Number.isFinite(count) && count >= 0 && count < MIN_PREKEY_COUNT) {
-        this.syncPreKeys().then(function(state) {
-          if (!state.synchronized) {
-            log.warn("e2ee", "Prekey replenishment for a low server count did not complete.");
+      // The server only sends PreKeyLow when it wants the pool refilled, and WA
+      // Web refills on the presence of <count> without interpreting the value.
+      // A bounded interval keeps a burst of notifications from generating
+      // batches back to back; the shared synchronization path deduplicates
+      // concurrent runs and never rotates the signed prekey on its own.
+      var reported = parseInt(countNode.attrs.value, 10);
+      var now = Date.now();
+      var due = !this.lastPreKeyLowAt || now - this.lastPreKeyLowAt >= PREKEY_NOTIFICATION_MIN_INTERVAL_MS;
+      if (!due) {
+        log.verbose(
+          "e2ee",
+          "PreKeyLow notification ignored: a replenishment ran " +
+            Math.round((now - this.lastPreKeyLowAt) / 1000) + "s ago."
+        );
+      } else {
+        this.lastPreKeyLowAt = now;
+        log.info(
+          "e2ee",
+          "PreKeyLow notification from the server" +
+            (Number.isFinite(reported) ? " (reported count " + reported + ")" : "") +
+            "; replenishing the prekey pool."
+        );
+        this.syncPreKeys({ force: true }).then(
+          function(state) {
+            if (!state.synchronized) {
+              log.warn("e2ee", "Prekey replenishment for a low server count did not complete.");
+            }
+          },
+          function(err) {
+            log.warn("e2ee", "Prekey replenishment for a low server count failed: " + (err && err.message));
           }
-        });
+        );
       }
     } else if (identityNode && node.attrs.from) {
       log.warn("e2ee", "Identity changed for " + node.attrs.from + "; dropping its session.");
@@ -1663,7 +1762,21 @@ E2EEClient.prototype.handleIQ = function(node) {
   if (!pending) return;
   delete this.pendingIQs[id];
   if (node.attrs && node.attrs.type === "error") {
-    pending.reject(new Error("E2EE IQ error: " + JSON.stringify(node.content && node.content.attrs) + " id=" + id));
+    // Report the server's error node (code/text), never the request body.
+    var errorNode = null;
+    if (Array.isArray(node.content)) {
+      for (var index = 0; index < node.content.length; index += 1) {
+        if (node.content[index] && node.content[index].tag === "error") {
+          errorNode = node.content[index];
+          break;
+        }
+      }
+    }
+    var errorAttrs = (errorNode && errorNode.attrs) || {};
+    var detail = [errorAttrs.code ? "code=" + errorAttrs.code : null, errorAttrs.text || null]
+      .filter(Boolean)
+      .join(" ");
+    pending.reject(new Error("E2EE IQ error" + (detail ? " (" + detail + ")" : "") + " id=" + id));
   } else {
     pending.resolve(node);
   }
@@ -1699,8 +1812,12 @@ E2EEClient.prototype.startHeartbeat = function() {
   this.prekeyTimer = setInterval(function() {
     if (!self.socket || self.closing) return;
     // Deduplicated inside syncPreKeys; a failed run is retried on the next tick
-    // instead of piling up concurrent uploads.
-    self.syncPreKeys();
+    // instead of piling up concurrent uploads. syncPreKeys resolves its own
+    // failures, and the catch is here so a future bug can never surface as an
+    // unhandled rejection from a timer.
+    self.syncPreKeys().catch(function(err) {
+      log.verbose("e2ee", "Scheduled prekey synchronization rejected unexpectedly: " + (err && err.message));
+    });
   }, 1800000);
   if (typeof this.heartbeatTimer.unref === "function") this.heartbeatTimer.unref();
   if (typeof this.prekeyTimer.unref === "function") this.prekeyTimer.unref();
@@ -1978,9 +2095,23 @@ E2EEClient.prototype._completeHandshake = function() {
         connected: true,
         prekeySynchronized: Boolean(state && state.synchronized),
         prekeySync: state || null,
+        // One-time pool state, distinct from "the signed prekey is published":
+        // null means the server count could not be read, false means it was read
+        // and is below the minimum.
+        prekeyPoolHealthy: state ? state.prekeyPoolHealthy : null,
+        prekeyPool: state && state.pool ? state.pool : null,
         signedPreKeyId: self.store && self.store.signedPreKey ? Number(self.store.signedPreKey.id) : null,
         serverAcknowledgedSignedPreKeyId: self.store ? self.store.uploadedSignedPreKeyId : null
       };
+      if (state && state.synchronized && state.prekeyPoolHealthy === false) {
+        log.warn(
+          "e2ee",
+          "E2EE is ready (signed prekey " + result.signedPreKeyId +
+            " published), but the server reports only " + state.serverPreKeyCount +
+            " one-time prekeys (minimum " + MIN_PREKEY_COUNT +
+            "). Encryption works; the pool is replenished on the next server notification or timer."
+        );
+      }
       if (!state || !state.synchronized) {
         log.warn(
           "e2ee",

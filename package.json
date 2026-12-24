@@ -78,7 +78,7 @@
     "url": "https://github.com/whajqqbqkwjuw-oss/kaisha-fca/issues"
   },
   "engines": {
-    "node": "26.7.0"
+    "node": ">=26.7.0 <27.0.0"
   },
   "dependencies": {
     "axios": "^1.7.2",

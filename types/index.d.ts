@@ -151,16 +151,34 @@ export interface E2EESignedPreKeyState {
   serverAcknowledgedAt: number | null;
   needsUpload: boolean;
 }
+/** One-time prekey pool as the server reports it. */
+export interface E2EEPreKeyPool {
+  /** null when the server count could not be read; never a stand-in for "empty". */
+  healthy: boolean | null;
+  count: number | null;
+  verified: boolean;
+  /** How many times the count was read before the verdict was reported. */
+  observedAttempts?: number;
+  errorCode?: string | null;
+}
 export interface E2EEPreKeySyncState {
+  /**
+   * True only when the signed prekey this device publishes is acknowledged
+   * server-side. The one-time pool is reported separately in `pool`.
+   */
   synchronized: boolean;
   at: number;
   attempts: number;
   action: 'none' | 'replenish' | 'upload-signed-prekey' | 'rotate-and-upload' | 'failed';
+  /** One-time prekeys sent by this synchronization step. */
+  uploaded?: number;
   signedPreKeyId?: number | null;
   serverAcknowledgedSignedPreKeyId?: number | null;
   serverPreKeyCount?: number | null;
   serverCountVerified?: boolean;
+  /** false only when the server count was read and is below the minimum. */
   prekeyPoolHealthy?: boolean | null;
+  pool?: E2EEPreKeyPool | null;
   error: { code: string; message?: string } | null;
 }
 export interface E2EEConnectionInfo {
@@ -170,6 +188,9 @@ export interface E2EEConnectionInfo {
   /** True only when the initial prekey synchronization received its acknowledgment. */
   prekeySynchronized?: boolean;
   prekeySync?: E2EEPreKeySyncState | null;
+  /** One-time pool state; null when the server count could not be read. */
+  prekeyPoolHealthy?: boolean | null;
+  prekeyPool?: E2EEPreKeyPool | null;
   signedPreKeyId?: number | null;
   serverAcknowledgedSignedPreKeyId?: number | null;
 }
@@ -185,6 +206,8 @@ export interface E2EEStatus {
   prekeySynchronized: boolean;
   prekeySync: E2EEPreKeySyncState | null;
   serverPreKeyCount: number | null;
+  prekeyPool: E2EEPreKeyPool | null;
+  prekeyPoolHealthy: boolean | null;
   stats: {
     decrypted: number;
     decryptFailures: number;

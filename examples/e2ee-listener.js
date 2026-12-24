@@ -39,13 +39,28 @@ function fail(tag, error) {
   process.stderr.write(`[${tag}] ${message}\n`);
 }
 
+// Publication of the signed prekey and the one-time pool are different facts:
+// peers can open a session from the signed prekey alone, so a low pool is a
+// warning about future sessions, not a reason to call the device unready.
+function describePreKeyPool(info) {
+  const pool = (info && (info.prekeyPool || (info.prekeySync && info.prekeySync.pool))) || null;
+  const healthy = info && info.prekeyPoolHealthy !== undefined ? info.prekeyPoolHealthy : pool && pool.healthy;
+  if (healthy === null || healthy === undefined) {
+    return `one-time pool: unverified${pool && pool.errorCode ? ` (${pool.errorCode})` : ''}`;
+  }
+  if (healthy) return `one-time pool: ${pool && pool.count != null ? pool.count : 'healthy'} available`;
+  return `one-time pool: LOW (server reports ${pool && pool.count != null ? pool.count : 'fewer than the minimum'}); ` +
+    'encryption works, refill is retried on the next server notification';
+}
+
 function describePreKeySync(info) {
   if (!info || info.prekeySynchronized === undefined) return 'state unknown';
   if (info.prekeySynchronized) {
     const sync = info.prekeySync || {};
     return `synchronized (action=${sync.action || 'none'}, signedPreKey=${sync.signedPreKeyId}, ` +
       `serverAcknowledged=${sync.serverAcknowledgedSignedPreKeyId}, ` +
-      `serverCount=${sync.serverPreKeyCount == null ? 'unverified' : sync.serverPreKeyCount})`;
+      `serverCount=${sync.serverPreKeyCount == null ? 'unverified' : sync.serverPreKeyCount}, ` +
+      `${describePreKeyPool(info)})`;
   }
   const error = (info.prekeySync && info.prekeySync.error) || {};
   return `NOT synchronized (code=${error.code || 'unknown'}) - encrypted messages may fail until it succeeds`;
@@ -104,6 +119,8 @@ async function main() {
     out('E2EE', `Signed-prekey synchronization: ${describePreKeySync(info)}.`);
     if (!e2eeReady) {
       out('E2EE', 'Connected but not ready: prekey publication is incomplete.');
+    } else if (info && info.prekeyPoolHealthy === false) {
+      out('E2EE', 'Ready for encryption, but the one-time prekey pool is low (see above).');
     }
   });
 
@@ -190,6 +207,7 @@ async function main() {
       `Status: socket=${status.connected ? 'up' : 'down'} ` +
         `device=${status.deviceRegistered ? status.deviceId : 'unregistered'} ` +
         `prekeySync=${status.prekeySynchronized ? 'ok' : 'pending'} ` +
+        `prekeyPool=${status.prekeyPoolHealthy === false ? 'low' : status.prekeyPoolHealthy === true ? 'ok' : 'unverified'} ` +
         `signedPreKey=${status.signedPreKey ? status.signedPreKey.currentId : 'unknown'} ` +
         `serverAcknowledged=${status.serverAcknowledgedSignedPreKeyId == null ? 'unknown' : status.serverAcknowledgedSignedPreKeyId}`
     );

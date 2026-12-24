@@ -186,6 +186,7 @@ test('an acknowledged upload reports an unverified server count when the count q
     const result = await client.uploadPreKeys(20);
     assert.equal(result.serverPreKeyCount, null);
     assert.equal(result.serverCountVerified, false);
+    assert.equal(result.prekeyPoolHealthy, null, 'an unreadable count is unknown, never "low"');
     assert.equal(result.countErrorCode, 'E2EE_PREKEY_COUNT_UNAVAILABLE');
     // The acknowledgment itself is proof of upload, so the marker is set.
     assert.equal(store.uploadedSignedPreKeyId, store.signedPreKey.id);
@@ -194,21 +195,53 @@ test('an acknowledged upload reports an unverified server count when the count q
   }
 });
 
-test('an acknowledged upload with a still-low server count is reported as a failure', async () => {
+test('an acknowledged upload with a still-low server count reports a low pool without faking success', async () => {
   const harness = makeClient();
   try {
     const { client, store } = harness;
     client.requestIQ = async () => ({ attrs: { type: 'result' } });
-    client.getServerPreKeyCount = async () => 2;
+    let countQueries = 0;
+    client.getServerPreKeyCount = async () => {
+      countQueries += 1;
+      return 2;
+    };
 
-    await assert.rejects(client.uploadPreKeys(50), (error) => {
-      assert.equal(error.code, 'E2EE_PREKEY_COUNT_LOW');
-      assert.match(error.message, /still reports 2 prekeys/);
-      return true;
-    });
-    // The server acknowledged this signed prekey, so that fact is recorded even
-    // though synchronization as a whole failed.
+    // The acknowledgment proves the signed prekey is published, so the upload
+    // itself resolves - but the low pool is reported, never swallowed.
+    const result = await client.uploadPreKeys(50);
+    assert.equal(result.uploaded, 50);
+    assert.equal(result.serverPreKeyCount, 2);
+    assert.equal(result.serverCountVerified, true);
+    assert.equal(result.prekeyPoolHealthy, false, 'a verified low pool must never read as healthy');
+    assert.equal(countQueries, 3, 'the count is observed a bounded number of times before concluding');
+    // The server acknowledged this signed prekey, so that fact is recorded.
     assert.equal(store.uploadedSignedPreKeyId, store.signedPreKey.id);
+    // And synchronization still reports the degraded pool.
+    const state = await client.syncPreKeys();
+    assert.equal(state.synchronized, true);
+    assert.equal(state.prekeyPoolHealthy, false);
+    assert.equal(state.pool.verified, true);
+    assert.equal(state.pool.count, 2);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('a low pool is re-read after an upload before it is reported', async () => {
+  const harness = makeClient();
+  try {
+    const { client } = harness;
+    client.requestIQ = async () => ({ attrs: { type: 'result' } });
+    const counts = [1, 1, 50];
+    client.getServerPreKeyCount = async () => counts.shift();
+
+    // The acknowledgment and the pool count are separate server-side reads, so a
+    // single low reading straight after an acknowledgment is not yet proof.
+    const result = await client.uploadPreKeys(50);
+    assert.equal(result.serverCountVerified, true);
+    assert.equal(result.serverPreKeyCount, 50);
+    assert.equal(result.prekeyPoolHealthy, true);
+    assert.equal(result.poolObservedAttempts, 3);
   } finally {
     harness.cleanup();
   }
@@ -259,6 +292,9 @@ test('replenishing an empty pool reuses the current signed prekey', async () => 
     const { client, store, file } = harness;
     const originalId = store.signedPreKey.id;
     const originalPriv = store.signedPreKey.priv;
+    // The signed prekey is already published; the only outstanding need is the
+    // empty one-time pool.
+    store.markSignedPreKeyUploaded(originalId);
     let iq = null;
     client.requestIQ = async (request) => {
       if (request.attrs.type === 'get') return { attrs: { type: 'result' }, content: [{ tag: 'count', attrs: { value: '0' } }] };
@@ -316,7 +352,10 @@ test('publishing a replaced signed prekey keeps the pool and does not rotate aga
     assert.equal(state.action, 'upload-signed-prekey');
     assert.equal(uploads.length, 1, 'only the upload uses an IQ; the count query is stubbed');
     assert.equal(uploadedSignedPreKeyId(uploads[0]), rotated);
-    assert.equal(countUploadedKeys(uploads[0]), 1, 'a healthy pool only needs the signed prekey published');
+    // Publishing the signed prekey always ships a full one-time batch so it can
+    // never shrink the pool, even when the pool was healthy beforehand.
+    assert.equal(countUploadedKeys(uploads[0]), 50);
+    assert.equal(state.prekeyPoolHealthy, true);
     assert.equal(store.signedPreKeyNeedsUpload(), false);
     assert.equal(store.getSignedPreKeyById(previous).priv.length > 0, true);
     assert.ok(realUpload);
@@ -465,9 +504,10 @@ test('an aged signed prekey is rotated before it is uploaded and older keys are 
     assert.equal(store.signedPreKey.id, old.id + 1);
     assert.equal(state.signedPreKeyId, old.id + 1);
     assert.equal(uploadedSignedPreKeyId(uploads[0]), old.id + 1);
-    // A healthy one-time-prekey pool is not replenished just because the signed
-    // prekey rotated.
-    assert.equal(countUploadedKeys(uploads[0]), 1);
+    // A rotation upload carries the new signed prekey plus a full one-time batch,
+    // so rotating can never leave the pool below the target.
+    assert.equal(countUploadedKeys(uploads[0]), 50);
+    assert.equal(state.prekeyPoolHealthy, true);
     // The old private key is still available for messages that reference it.
     const reloaded = DeviceStore.fromFile(file);
     assert.equal(reloaded.getSignedPreKeyById(old.id).priv, old.priv);
@@ -490,7 +530,13 @@ test('an unknown server count triggers an upload without pretending the pool was
     client.uploadPreKeys = async (count) => {
       uploads += 1;
       store.markSignedPreKeyUploaded(store.signedPreKey.id);
-      return { uploaded: count, signedPreKeyId: store.signedPreKey.id, serverPreKeyCount: null, serverCountVerified: false };
+      return {
+        uploaded: count,
+        signedPreKeyId: store.signedPreKey.id,
+        serverPreKeyCount: null,
+        serverCountVerified: false,
+        prekeyPoolHealthy: null,
+      };
     };
 
     const state = await client.syncPreKeys();
@@ -499,6 +545,7 @@ test('an unknown server count triggers an upload without pretending the pool was
     assert.equal(state.serverPreKeyCount, null);
     assert.equal(state.serverCountVerified, false);
     assert.equal(state.prekeyPoolHealthy, null);
+    assert.equal(state.pool.verified, false);
   } finally {
     harness.cleanup();
   }
@@ -517,12 +564,12 @@ test('the first synchronization publishes the signed prekey even when the pool i
     };
 
     const state = await client.syncPreKeys();
-    assert.deepEqual(uploads, [1]);
+    assert.deepEqual(uploads, [50], 'publishing the signed prekey ships a full one-time batch');
     assert.equal(state.action, 'upload-signed-prekey');
     assert.equal(store.uploadedSignedPreKeyId, store.signedPreKey.id);
 
     const again = await client.syncPreKeys();
-    assert.deepEqual(uploads, [1], 'a second synchronization must not upload again');
+    assert.deepEqual(uploads, [50], 'a second synchronization must not upload again');
     assert.equal(again.action, 'none');
   } finally {
     harness.cleanup();
@@ -601,6 +648,156 @@ test('the E2EE status view never contains key material', async () => {
     assert.equal(serialized.includes(store.identityKeyPair.priv.toString('base64')), false);
     assert.equal(status.deviceId, 0);
     assert.equal(status.connected, false);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('a PreKeyLow notification replenishes a full batch and never rotates the signed prekey', async () => {
+  const harness = makeClient();
+  try {
+    const { client, store } = harness;
+    const published = store.signedPreKey.id;
+    store.markSignedPreKeyUploaded(published);
+    client.sendAck = () => {};
+    const uploads = [];
+    client.requestIQ = async (request) => {
+      if (request.attrs.type === 'get') {
+        return { attrs: { type: 'result' }, content: [{ tag: 'count', attrs: { value: '60' } }] };
+      }
+      uploads.push(request);
+      return { attrs: { type: 'result' } };
+    };
+    // The server reports a healthy pool but asks for a refill anyway: WA Web
+    // uploads on the presence of <count>, so the notification is authoritative.
+    client.handleNotification({
+      tag: 'notification',
+      attrs: { id: 'n-1', type: 'encrypt', from: 's.whatsapp.net' },
+      content: [{ tag: 'count', attrs: { value: '60' } }],
+    });
+    assert.ok(client.prekeySyncPromise, 'the notification starts exactly one synchronization');
+    const state = await client.prekeySyncPromise;
+
+    assert.equal(uploads.length, 1, 'a notification uploads even when the pool looked healthy');
+    assert.equal(countUploadedKeys(uploads[0]), 50, 'the refill is a full batch');
+    assert.equal(uploadedSignedPreKeyId(uploads[0]), published);
+    assert.equal(store.signedPreKey.id, published, 'a notification must not rotate the signed prekey');
+    assert.equal(state.synchronized, true);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('a burst of PreKeyLow notifications is rate limited instead of generating batches back to back', async () => {
+  const harness = makeClient();
+  try {
+    const { client, store } = harness;
+    store.markSignedPreKeyUploaded(store.signedPreKey.id);
+    client.sendAck = () => {};
+    let uploads = 0;
+    client.requestIQ = async (request) => {
+      if (request.attrs.type === 'get') {
+        return { attrs: { type: 'result' }, content: [{ tag: 'count', attrs: { value: '55' } }] };
+      }
+      uploads += 1;
+      return { attrs: { type: 'result' } };
+    };
+    const notification = () => ({
+      tag: 'notification',
+      attrs: { id: 'n-' + Math.random(), type: 'encrypt', from: 's.whatsapp.net' },
+      content: [{ tag: 'count', attrs: { value: '1' } }],
+    });
+
+    client.handleNotification(notification());
+    await client.prekeySyncPromise;
+    assert.equal(uploads, 1);
+
+    // Immediately afterwards the notification is inside the rate-limit window.
+    client.handleNotification(notification());
+    assert.equal(client.prekeySyncPromise, null, 'no second synchronization is started');
+    await flush();
+    assert.equal(uploads, 1);
+
+    // Once the window has passed, the next notification is acted on again.
+    client.lastPreKeyLowAt = Date.now() - 60000;
+    client.handleNotification(notification());
+    await client.prekeySyncPromise;
+    assert.equal(uploads, 2);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('readiness recovers after a failed synchronization and reports each state honestly', async () => {
+  const harness = makeClient();
+  try {
+    const { client, store } = harness;
+    let failing = true;
+    let pool = 0;
+    client.getServerPreKeyCount = async () => pool;
+    // The pool is empty before the upload and full afterwards, as the server
+    // would report it.
+    client.requestIQ = async (request) => {
+      if (failing) throw new Error('E2EE socket write failed');
+      if (request.attrs.type === 'set') pool = 50;
+      return { attrs: { type: 'result' } };
+    };
+
+    const failed = await client.syncPreKeys({ attempts: 1 });
+    assert.equal(failed.synchronized, false);
+    assert.equal(failed.action, 'failed');
+    assert.equal(failed.error.code, 'E2EE_PREKEY_UPLOAD_UNAVAILABLE');
+    assert.equal(store.uploadedSignedPreKeyId, null, 'a failed upload publishes nothing');
+    assert.equal(client.getStatus().prekeySynchronized, false);
+    assert.equal(client.getStatus().lastError.code, 'E2EE_PREKEY_UPLOAD_UNAVAILABLE');
+
+    // The next attempt (timer, reconnect, or notification) succeeds.
+    failing = false;
+    const recovered = await client.syncPreKeys({ attempts: 1 });
+    assert.equal(recovered.synchronized, true);
+    assert.equal(recovered.attempts, 1);
+    assert.equal(store.uploadedSignedPreKeyId, store.signedPreKey.id);
+    const status = client.getStatus();
+    assert.equal(status.prekeySynchronized, true);
+    assert.equal(status.prekeyPoolHealthy, true);
+    assert.equal(status.prekeyPool.count, 50);
+    assert.equal(status.prekeyPool.verified, true);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('the handshake result reports the one-time pool separately from the published signed prekey', async () => {
+  const harness = makeClient();
+  try {
+    const { client, store } = harness;
+    client.sendNode = async () => {};
+    client.startHeartbeat = () => {};
+    client.syncPreKeys = async () => {
+      store.markSignedPreKeyUploaded(store.signedPreKey.id);
+      const state = {
+        synchronized: true,
+        at: Date.now(),
+        attempts: 1,
+        action: 'replenish',
+        signedPreKeyId: store.signedPreKey.id,
+        prekeyPoolHealthy: false,
+        pool: { healthy: false, count: 1, verified: true },
+        serverPreKeyCount: 1,
+        serverCountVerified: true,
+        error: null,
+      };
+      client.prekeyState = state;
+      return state;
+    };
+
+    const result = await client._completeHandshake();
+    assert.equal(result.connected, true, 'the socket is up');
+    assert.equal(result.prekeySynchronized, true, 'the signed prekey is published, so encryption works');
+    assert.equal(result.prekeyPoolHealthy, false, 'a low pool is never reported as healthy');
+    assert.equal(result.prekeyPool.count, 1);
+    assert.equal(result.prekeyPool.verified, true);
+    assert.equal(client.getStatus().prekeyPoolHealthy, false);
   } finally {
     harness.cleanup();
   }
