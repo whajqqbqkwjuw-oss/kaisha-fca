@@ -23,6 +23,16 @@ var FB_MESSAGE_APPLICATION_VERSION = 2;
 var FB_CONSUMER_MESSAGE_VERSION = 1;
 var MIN_PREKEY_COUNT = 5;
 var PREKEY_UPLOAD_COUNT = 50;
+// A signed prekey is re-published only when it was replaced, or when it is old
+// enough to rotate on its own. Rotating on every replenishment churns the key
+// peers fetch for no benefit and widens the window for a lost private key.
+var SIGNED_PREKEY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+var PREKEY_SYNC_MAX_ATTEMPTS = 3;
+var PREKEY_SYNC_BACKOFF_MS = [0, 1000, 4000];
+var PREKEY_COUNT_TIMEOUT_MS = 5000;
+var PREKEY_UPLOAD_TIMEOUT_MS = 15000;
+var MAX_RETRY_RECEIPTS_PER_MESSAGE = 3;
+var MAX_TRACKED_MESSAGE_IDS = 500;
 
 function encodeClientPayload(opts) {
   var appVersion = new proto.ProtoWriter().varint(1, 301).varint(2, 0).varint(3, 2).build();
@@ -365,6 +375,22 @@ function findNode(node, tag) {
   return null;
 }
 
+function clientError(code, message, cause) {
+  var err = new Error(message);
+  err.code = code;
+  if (cause) err.cause = cause;
+  return err;
+}
+
+// Retry backoff timers are deliberately *not* unref'd: a bounded in-flight
+// retry must keep the process alive until it settles.
+function delay(ms) {
+  if (!ms || ms <= 0) return Promise.resolve();
+  return new Promise(function(resolve) {
+    setTimeout(resolve, ms);
+  });
+}
+
 function E2EEClient(ctx, defaultFuncs) {
   this.ctx = ctx;
   this.defaultFuncs = defaultFuncs;
@@ -374,11 +400,23 @@ function E2EEClient(ctx, defaultFuncs) {
   this.connected = false;
   this.pendingIQs = {};
   this.connectPromise = null;
+  this.connectResult = null;
   this.heartbeatTimer = null;
   this.prekeyTimer = null;
+  this.prekeySyncPromise = null;
+  this.prekeyUploadPromise = null;
+  this.prekeyState = null;
+  this.retryReceipts = {};
+  this.retryReceiptOrder = [];
+  this.stats = { decrypted: 0, decryptFailures: 0, retryReceiptsSent: 0, prekeySyncs: 0, prekeyUploads: 0 };
+  this.lastError = null;
   this.requestCounter = 0;
   this.mediaConn = null;
   this.mediaConnPromise = null;
+  // Bumped on every disconnect() so in-flight connection work can notice that
+  // it is operating on a client that no longer exists.
+  this.generation = 0;
+  this.closing = false;
 }
 
 E2EEClient.prototype.nextId = function(prefix) {
@@ -531,6 +569,10 @@ E2EEClient.prototype.sendNode = function(node) {
   var body = Buffer.isBuffer(node) ? node : binary.encodeNode(node.tag, node.attrs, node.content);
   var buf = Buffer.concat([Buffer.from([0]), body]);
   return new Promise(function(resolve, reject) {
+    if (self.closing || !self.socket) {
+      reject(clientError("E2EE_CLIENT_CLOSED", "E2EE socket is not connected"));
+      return;
+    }
     try {
       self.socket.sendFrame(buf);
       resolve();
@@ -544,10 +586,15 @@ E2EEClient.prototype.requestIQ = function(iq, timeoutMs) {
   var self = this;
   var id = iq.attrs.id;
   return new Promise(function(resolve, reject) {
+    if (self.closing || !self.socket) {
+      reject(clientError("E2EE_CLIENT_CLOSED", "E2EE socket is not connected; cannot send IQ " + id));
+      return;
+    }
     var timer = setTimeout(function() {
       delete self.pendingIQs[id];
-      reject(new Error("E2EE IQ timeout: " + id));
+      reject(clientError("E2EE_IQ_TIMEOUT", "E2EE IQ timeout: " + id));
     }, timeoutMs || 10000);
+    if (typeof timer.unref === "function") timer.unref();
     self.pendingIQs[id] = {
       resolve: function(node) {
         clearTimeout(timer);
@@ -770,6 +817,9 @@ function parsePreKeyBundle(userNode, jid, keyScope) {
   return bundle;
 }
 
+// Queries how many one-time prekeys the server currently holds for this device.
+// Rejects (instead of returning 0) when the answer is unavailable, so a network
+// error can never be mistaken for an empty prekey pool.
 E2EEClient.prototype.getServerPreKeyCount = function() {
   var id = this.nextId("pkc-");
   var iq = {
@@ -777,20 +827,89 @@ E2EEClient.prototype.getServerPreKeyCount = function() {
     attrs: { id: id, to: "s.whatsapp.net", type: "get", xmlns: "encrypt" },
     content: [{ tag: "count", attrs: {} }]
   };
-  return this.requestIQ(iq, 5000).then(
+  return this.requestIQ(iq, PREKEY_COUNT_TIMEOUT_MS).then(
     function(res) {
       var count = binary.findDescendant(res, "count");
-      return count ? parseInt(count.attrs.value || "0", 10) : 0;
+      if (!count) {
+        throw clientError(
+          "E2EE_PREKEY_COUNT_UNAVAILABLE",
+          "E2EE prekey count query returned no count node"
+        );
+      }
+      var value = parseInt((count.attrs && count.attrs.value) || "", 10);
+      if (!Number.isFinite(value) || value < 0) {
+        throw clientError(
+          "E2EE_PREKEY_COUNT_UNAVAILABLE",
+          "E2EE prekey count query returned an invalid count value"
+        );
+      }
+      return value;
     },
-    function() {
-      return 0;
+    function(err) {
+      throw clientError(
+        "E2EE_PREKEY_COUNT_UNAVAILABLE",
+        "E2EE prekey count query failed: " + (err && err.message ? err.message : String(err)),
+        err
+      );
     }
   );
 };
 
-E2EEClient.prototype.uploadPreKeys = function(count) {
+function isPreKeyCountUnavailable(err) {
+  return !!err && err.code === "E2EE_PREKEY_COUNT_UNAVAILABLE";
+}
+
+function isTransientSyncError(err) {
+  if (!err) return false;
+  var code = err.code || "";
+  if (
+    code === "E2EE_PREKEY_COUNT_UNAVAILABLE" ||
+    code === "E2EE_PREKEY_UPLOAD_UNAVAILABLE" ||
+    code === "E2EE_PREKEY_COUNT_LOW" ||
+    code === "E2EE_IQ_TIMEOUT" ||
+    code === "E2EE_CLIENT_CLOSED"
+  ) {
+    return true;
+  }
+  return /timeout|not connected|closed|ECONN|socket/i.test(String(err.message || ""));
+}
+
+// Publishes one-time prekeys and/or the current signed prekey and waits for the
+// server's acknowledgment. Private material is persisted by the store before the
+// request is sent; the local "uploaded" marker is written only after the
+// acknowledgment arrives.
+E2EEClient.prototype.uploadPreKeys = function(count, options) {
+  var self = this;
+  if (this.prekeyUploadPromise) return this.prekeyUploadPromise;
+  if (!this.store) {
+    return Promise.reject(clientError("E2EE_PREKEY_UPLOAD_UNAVAILABLE", "E2EE device store is not loaded"));
+  }
+  if (!this.socket || this.closing) {
+    return Promise.reject(
+      clientError("E2EE_PREKEY_UPLOAD_UNAVAILABLE", "E2EE socket is not connected; prekeys were not uploaded")
+    );
+  }
+
+  var opts = options || {};
+  var rotated = false;
+  var signed;
+  if (opts.rotateSignedPreKey === true) {
+    signed = this.store.rotateSignedPreKey();
+    rotated = true;
+  } else if (opts.rotateSignedPreKey === false) {
+    signed = this.store.signedPreKey;
+  } else if (this.store.signedPreKeyNeedsRotation(SIGNED_PREKEY_MAX_AGE_MS)) {
+    signed = this.store.rotateSignedPreKey();
+    rotated = true;
+    log.info("e2ee", "Rotating the signed prekey: the previous key (ID " + (signed.id - 1) + ") exceeded its maximum age.");
+  } else {
+    signed = this.store.signedPreKey;
+  }
+  if (!signed) {
+    return Promise.reject(clientError("E2EE_DEVICE_STORE_INVALID", "Device store has no signed prekey to upload"));
+  }
+
   var preKeys = this.store.generatePreKeys(count);
-  var signed = this.store.rotateSignedPreKey();
   var iq = encodePreKeyUpload(
     this.nextId("pk-"),
     this.store.registrationId,
@@ -800,32 +919,231 @@ E2EEClient.prototype.uploadPreKeys = function(count) {
       return { id: key.id, pub: key.pub };
     })
   );
-  return this.requestIQ(iq, 15000).then(function(response) {
-    if (!response.attrs || response.attrs.type !== "result") {
-      throw new Error("E2EE prekey upload did not receive a successful server acknowledgment");
-    }
-    return this.getServerPreKeyCount();
-  }.bind(this)).then(function(serverCount) {
-    if (serverCount < MIN_PREKEY_COUNT) {
-      throw new Error(
-        "E2EE prekey upload was acknowledged but server count is still below " +
-        MIN_PREKEY_COUNT + " (reported " + serverCount + ")"
+
+  var request = this.requestIQ(iq, PREKEY_UPLOAD_TIMEOUT_MS).then(function(response) {
+    if (!response || !response.attrs || response.attrs.type !== "result") {
+      throw clientError(
+        "E2EE_PREKEY_UPLOAD_REJECTED",
+        "E2EE prekey upload did not receive a successful server acknowledgment"
       );
     }
-    return { uploaded: preKeys.length, signedPreKeyId: signed.id, serverPreKeyCount: serverCount };
+    // Only now is the signed prekey known to be registered server-side.
+    self.store.markSignedPreKeyUploaded(signed.id);
+    self.stats.prekeyUploads += 1;
+    log.info(
+      "e2ee",
+      "Prekey upload acknowledged: signed prekey " + signed.id +
+        (rotated ? " (rotated)" : " (reused)") + ", one-time prekeys " + preKeys.length + "."
+    );
+    return self.getServerPreKeyCount().then(
+      function(serverCount) {
+        if (serverCount < MIN_PREKEY_COUNT) {
+          throw clientError(
+            "E2EE_PREKEY_COUNT_LOW",
+            "E2EE prekey upload was acknowledged but the server still reports " + serverCount +
+              " prekeys (minimum " + MIN_PREKEY_COUNT + ")"
+          );
+        }
+        return {
+          uploaded: preKeys.length,
+          signedPreKeyId: signed.id,
+          serverPreKeyCount: serverCount,
+          serverCountVerified: true,
+          rotated: rotated
+        };
+      },
+      function(countError) {
+        log.warn(
+          "e2ee",
+          "Prekey upload acknowledged, but the server prekey count could not be verified: " + countError.message
+        );
+        return {
+          uploaded: preKeys.length,
+          signedPreKeyId: signed.id,
+          serverPreKeyCount: null,
+          serverCountVerified: false,
+          countErrorCode: countError.code || "E2EE_PREKEY_COUNT_UNAVAILABLE",
+          rotated: rotated
+        };
+      }
+    );
+  }).catch(function(err) {
+    // A rejected or unanswered upload must never look like a successful one:
+    // the marker is untouched here.
+    var wrapped = err && err.code
+      ? err
+      : clientError("E2EE_PREKEY_UPLOAD_UNAVAILABLE", "E2EE prekey upload failed: " + (err && err.message), err);
+    throw wrapped;
+  });
+
+  this.prekeyUploadPromise = request.then(
+    function(result) {
+      self.prekeyUploadPromise = null;
+      return result;
+    },
+    function(err) {
+      self.prekeyUploadPromise = null;
+      throw err;
+    }
+  );
+  return this.prekeyUploadPromise;
+};
+
+E2EEClient.prototype._syncPreKeysOnce = function() {
+  var self = this;
+  return this.getServerPreKeyCount().then(
+    function(count) {
+      return { count: count, countKnown: true };
+    },
+    function(err) {
+      if (!isPreKeyCountUnavailable(err)) throw err;
+      // Unknown is not zero: never claim the pool is empty, but do attempt an
+      // upload rather than leaving the device without published prekeys.
+      log.warn(
+        "e2ee",
+        "Could not read the server prekey count (" + err.message + "); attempting an upload instead of assuming an empty pool."
+      );
+      return { count: null, countKnown: false };
+    }
+  ).then(function(info) {
+    var signedState = self.store.getSignedPreKeyState();
+    var needsUpload = signedState.needsUpload;
+    var needsRotation = self.store.signedPreKeyNeedsRotation(SIGNED_PREKEY_MAX_AGE_MS);
+    var poolLow = !info.countKnown || info.count < MIN_PREKEY_COUNT;
+    if (!needsUpload && !needsRotation && !poolLow) {
+      return {
+        action: "none",
+        signedPreKeyId: signedState.currentId,
+        serverPreKeyCount: info.count,
+        serverCountVerified: info.countKnown,
+        prekeyPoolHealthy: true
+      };
+    }
+    var count = poolLow ? PREKEY_UPLOAD_COUNT : 1;
+    var action = needsRotation
+      ? "rotate-and-upload"
+      : poolLow
+        ? "replenish"
+        : "upload-signed-prekey";
+    log.info(
+      "e2ee",
+      "Prekey synchronization: " + action + " (signed prekey " + signedState.currentId +
+        ", server-acknowledged " + (signedState.serverAcknowledgedId === null ? "unknown" : signedState.serverAcknowledgedId) +
+        ", server count " + (info.countKnown ? info.count : "unknown") + ")."
+    );
+    return self.uploadPreKeys(count, { rotateSignedPreKey: needsRotation }).then(function(result) {
+      return {
+        action: action,
+        uploaded: result.uploaded,
+        signedPreKeyId: result.signedPreKeyId,
+        serverPreKeyCount: result.serverPreKeyCount,
+        serverCountVerified: result.serverCountVerified,
+        prekeyPoolHealthy: result.serverCountVerified ? true : null
+      };
+    });
   });
 };
 
-E2EEClient.prototype.syncPreKeys = function() {
+// Runs at most one synchronization at a time and retries transient failures with
+// backoff. Never reports success for a failed upload: the resolved state carries
+// `synchronized: false` plus the error code.
+E2EEClient.prototype.syncPreKeys = function(options) {
   var self = this;
-  return self
-    .getServerPreKeyCount()
-    .then(function(count) {
-      if (count < MIN_PREKEY_COUNT) return self.uploadPreKeys(PREKEY_UPLOAD_COUNT);
-    })
-    .catch(function(err) {
-      log.warn("e2ee", "Prekey sync failed: " + err.message);
-    });
+  if (this.prekeySyncPromise) return this.prekeySyncPromise;
+  var opts = options || {};
+  var configured = Number(this.ctx && this.ctx.globalOptions && this.ctx.globalOptions.e2eePreKeySyncAttempts);
+  var maxAttempts = Number(opts.attempts) > 0
+    ? Number(opts.attempts)
+    : Number.isInteger(configured) && configured > 0
+      ? configured
+      : PREKEY_SYNC_MAX_ATTEMPTS;
+
+  var attempt = 0;
+  function run() {
+    attempt += 1;
+    return self._syncPreKeysOnce().then(
+      function(result) {
+        self.stats.prekeySyncs += 1;
+        return {
+          synchronized: true,
+          at: Date.now(),
+          attempts: attempt,
+          action: result.action,
+          signedPreKeyId: result.signedPreKeyId,
+          serverAcknowledgedSignedPreKeyId: self.store ? self.store.uploadedSignedPreKeyId : null,
+          serverPreKeyCount: result.serverPreKeyCount,
+          serverCountVerified: result.serverCountVerified !== false,
+          prekeyPoolHealthy: result.prekeyPoolHealthy,
+          error: null
+        };
+      },
+      function(err) {
+        log.warn(
+          "e2ee",
+          "Prekey synchronization attempt " + attempt + "/" + maxAttempts + " failed: " + err.message
+        );
+        if (attempt >= maxAttempts || !isTransientSyncError(err)) {
+          self.lastError = { code: err.code || "E2EE_PREKEY_SYNC_FAILED", message: err.message, at: Date.now() };
+          return {
+            synchronized: false,
+            at: Date.now(),
+            attempts: attempt,
+            action: "failed",
+            signedPreKeyId: self.store ? self.store.getSignedPreKeyState().currentId : null,
+            serverAcknowledgedSignedPreKeyId: self.store ? self.store.uploadedSignedPreKeyId : null,
+            serverPreKeyCount: null,
+            serverCountVerified: false,
+            error: { code: err.code || "E2EE_PREKEY_SYNC_FAILED", message: err.message }
+          };
+        }
+        var backoff = PREKEY_SYNC_BACKOFF_MS[Math.min(attempt, PREKEY_SYNC_BACKOFF_MS.length - 1)];
+        return delay(backoff).then(run);
+      }
+    );
+  }
+
+  var promise = run().then(function(state) {
+    self.prekeyState = state;
+    self.prekeySyncPromise = null;
+    return state;
+  }, function(err) {
+    // _syncPreKeysOnce handles its own failures; this only guards against bugs.
+    var state = {
+      synchronized: false,
+      at: Date.now(),
+      attempts: attempt,
+      action: "failed",
+      error: { code: err.code || "E2EE_PREKEY_SYNC_FAILED", message: err.message }
+    };
+    self.prekeyState = state;
+    self.prekeySyncPromise = null;
+    log.warn("e2ee", "Prekey synchronization failed: " + err.message);
+    return state;
+  });
+  this.prekeySyncPromise = promise;
+  return promise;
+};
+
+// Independently verifies which signed prekey the server currently hands out for
+// this device by fetching our own prekey bundle. Opt-in diagnostics only: the
+// server removes the handed-out one-time prekey from the live pool, so this must
+// never run automatically.
+E2EEClient.prototype.verifyServerSignedPreKey = function() {
+  var self = this;
+  if (!this.store || !this.store.jidUser) {
+    return Promise.reject(clientError("E2EE_DEVICE_NOT_REGISTERED", "E2EE device is not registered yet"));
+  }
+  var jid = this.store.jidUser + "." + (this.store.jidDevice || 0) + "@msgr";
+  return this.getPreKeyBundle(jid).then(function(bundle) {
+    var serverId = bundle && bundle.signedPreKey ? bundle.signedPreKey.keyId : null;
+    var localId = self.store.signedPreKey ? Number(self.store.signedPreKey.id) : null;
+    var verified = serverId !== null && serverId === localId;
+    log.info(
+      "e2ee",
+      "Server signed-prekey verification: server " + serverId + ", local " + localId + " (" + (verified ? "match" : "mismatch") + ")."
+    );
+    return { verified: verified, serverSignedPreKeyId: serverId, localSignedPreKeyId: localId };
+  });
 };
 
 E2EEClient.prototype.handleFrame = function(frame) {
@@ -896,13 +1214,31 @@ E2EEClient.prototype.handleEncryptedMessage = function(node) {
       return;
     }
   } catch (err) {
+    this.stats.decryptFailures += 1;
     log.warn("e2ee", "Could not decrypt E2EE message from " + senderJid + ": " + err.message);
-    this.sendRetryReceipt(node);
+    this.logDecryptDiagnostics(node, enc, senderJid, err);
+    // A retry receipt asks the sender to re-establish with fresh prekeys, which
+    // only helps while it can actually re-send. It never helps for a duplicate
+    // or malformed message, and repeating it for the same message is throttled.
+    if (shouldRequestRetry(err) && this.trackRetryReceipt(node.attrs && node.attrs.id)) {
+      this.sendRetryReceipt(node);
+    }
     this.sendAck(node);
     return;
   }
 
+  this.stats.decrypted += 1;
   var payload = decodeConsumerContent(plaintext);
+  if (!payload) {
+    // Decryption succeeded but the inner payload is not a shape this build
+    // understands (for example a newer consumer message type). Say so instead of
+    // dropping the frame silently.
+    log.verbose(
+      "e2ee",
+      "Decrypted an E2EE frame from " + senderJid + " (" + plaintext.length +
+        " bytes) but the consumer payload was not recognised; no event emitted."
+    );
+  }
   var chatJid = decodeDsmDestination(plaintext) || node.attrs.from;
   var threadId = signal.parseJid(chatJid).user;
   var senderId = signal.parseJid(senderJid).user;
@@ -955,6 +1291,106 @@ E2EEClient.prototype.handleEncryptedMessage = function(node) {
   }
 
   this.sendAck(node);
+};
+
+// Which decryption failures justify asking the sender to re-establish. Never
+// true for duplicates (the message already exists) or malformed payloads (a
+// retry re-sends the same bytes).
+function shouldRequestRetry(err) {
+  if (!err) return false;
+  var code = err.code || "";
+  if (code === "E2EE_DUPLICATE_MESSAGE" || code === "E2EE_MALFORMED_MESSAGE") return false;
+  return true;
+}
+
+// Records safe metadata (IDs and state, never key material) about a failed
+// decryption so a missing signed prekey can be diagnosed from the logs.
+E2EEClient.prototype.logDecryptDiagnostics = function(node, enc, senderJid, err) {
+  var details = {
+    errorCode: (err && err.code) || "E2EE_DECRYPT_FAILED",
+    sender: senderJid,
+    messageId: (node.attrs && node.attrs.id) || null,
+    encType: (enc.attrs && enc.attrs.type) || null,
+    requestedSignedPreKeyId: err && err.signedPreKeyId !== undefined ? err.signedPreKeyId : null
+  };
+  if (enc.attrs && enc.attrs.type === "pkmsg") {
+    details.preKeyMessage = signal.describePreKeyMessage(enc.content);
+  }
+  if (this.store) {
+    details.signedPreKey = this.store.getSignedPreKeyState();
+    details.hasSession = signal.hasSession(this.store, senderJid);
+  }
+  if (this.prekeyState) {
+    details.prekeySync = {
+      synchronized: this.prekeyState.synchronized,
+      action: this.prekeyState.action,
+      at: this.prekeyState.at,
+      errorCode: this.prekeyState.error ? this.prekeyState.error.code : null
+    };
+  }
+  log.warn("e2ee", "E2EE decryption diagnostics: " + JSON.stringify(details));
+};
+
+// Bounds retry receipts: at most MAX_RETRY_RECEIPTS_PER_MESSAGE per message id,
+// with a bounded map so a flood of failing messages cannot grow memory forever.
+E2EEClient.prototype.trackRetryReceipt = function(messageId) {
+  if (!messageId) return false;
+  var entry = this.retryReceipts[messageId];
+  if (!entry) {
+    entry = { count: 0 };
+    this.retryReceipts[messageId] = entry;
+    this.retryReceiptOrder.push(messageId);
+    while (this.retryReceiptOrder.length > MAX_TRACKED_MESSAGE_IDS) {
+      delete this.retryReceipts[this.retryReceiptOrder.shift()];
+    }
+  }
+  if (entry.count >= MAX_RETRY_RECEIPTS_PER_MESSAGE) {
+    log.verbose(
+      "e2ee",
+      "Suppressing retry receipt for " + messageId + " after " + entry.count + " attempt(s)."
+    );
+    return false;
+  }
+  entry.count += 1;
+  this.stats.retryReceiptsSent += 1;
+  return true;
+};
+
+// Key-free view of the E2EE client state, for readiness reporting and logs.
+E2EEClient.prototype.getStatus = function() {
+  var store = this.store;
+  var signedState = null;
+  if (store) {
+    try {
+      signedState = store.getSignedPreKeyState();
+    } catch (err) {
+      signedState = null;
+    }
+  }
+  return {
+    connected: Boolean(this.connected && this.socket),
+    deviceRegistered: Boolean(store && store.jidDevice),
+    deviceId: store ? store.jidDevice : null,
+    userId: this.ctx && this.ctx.userID ? this.ctx.userID : null,
+    signedPreKey: signedState,
+    // What the server acknowledged for the *current* signed prekey. `null`
+    // means this process has no acknowledgment; it does not mean "not uploaded".
+    serverAcknowledgedSignedPreKeyId: signedState ? signedState.serverAcknowledgedId : null,
+    // Never set automatically: only verifyServerSignedPreKey() can prove what
+    // the server currently serves.
+    serverSignedPreKeyVerified: this.serverSignedPreKeyVerified === undefined ? null : this.serverSignedPreKeyVerified,
+    prekeySynchronized: this.prekeyState ? Boolean(this.prekeyState.synchronized) : false,
+    prekeySync: this.prekeyState || null,
+    serverPreKeyCount: this.prekeyState ? this.prekeyState.serverPreKeyCount : null,
+    stats: {
+      decrypted: this.stats.decrypted,
+      decryptFailures: this.stats.decryptFailures,
+      retryReceiptsSent: this.stats.retryReceiptsSent,
+      prekeySyncs: this.stats.prekeySyncs,
+      prekeyUploads: this.stats.prekeyUploads
+    },
+    lastError: this.lastError
+  };
 };
 
 // Turns a decoded E2EE reaction/edit/revoke into the same event shapes the
@@ -1047,8 +1483,18 @@ function keyIdBytes(id) {
 }
 
 E2EEClient.prototype.buildRetryKeysNode = function() {
+  var signed = this.store && this.store.signedPreKey;
+  if (!signed) {
+    // Without a local signed prekey the device cannot publish usable keys; the
+    // caller logs this instead of throwing a type error from the retry path.
+    return Promise.reject(
+      clientError(
+        "E2EE_DEVICE_STORE_INVALID",
+        "Cannot build retry receipt keys: the device store has no signed prekey"
+      )
+    );
+  }
   var preKey = this.store.generatePreKeys(1)[0];
-  var signed = this.store.signedPreKey;
   var deviceIdentity = new proto.ProtoWriter()
     .bytes(1, Buffer.alloc(0))
     .bytes(2, Buffer.alloc(32))
@@ -1085,10 +1531,16 @@ E2EEClient.prototype.handleNotification = function(node) {
       if (child.tag === "identity") identityNode = child;
     });
     if (countNode) {
-      var count = parseInt(countNode.attrs.value || "0", 10);
-      if (count < MIN_PREKEY_COUNT) {
-        this.uploadPreKeys(PREKEY_UPLOAD_COUNT).catch(function(err) {
-          log.warn("e2ee", "Prekey upload failed: " + err.message);
+      var count = parseInt(countNode.attrs.value, 10);
+      // Only a well-formed low count triggers a replenishment; a missing or
+      // unparsable value is not evidence that the pool is empty. The shared
+      // synchronization path deduplicates concurrent requests and never rotates
+      // the signed prekey on its own.
+      if (Number.isFinite(count) && count >= 0 && count < MIN_PREKEY_COUNT) {
+        this.syncPreKeys().then(function(state) {
+          if (!state.synchronized) {
+            log.warn("e2ee", "Prekey replenishment for a low server count did not complete.");
+          }
         });
       }
     } else if (identityNode && node.attrs.from) {
@@ -1230,7 +1682,7 @@ E2EEClient.prototype.startHeartbeat = function() {
   var self = this;
   this.stopHeartbeat();
   this.heartbeatTimer = setInterval(function() {
-    if (!self.socket) return;
+    if (!self.socket || self.closing) return;
     self
       .sendNode(
         binary.encodeNode("iq", {
@@ -1245,12 +1697,24 @@ E2EEClient.prototype.startHeartbeat = function() {
   }, 30000);
   this.rawHeartbeat();
   this.prekeyTimer = setInterval(function() {
+    if (!self.socket || self.closing) return;
+    // Deduplicated inside syncPreKeys; a failed run is retried on the next tick
+    // instead of piling up concurrent uploads.
     self.syncPreKeys();
   }, 1800000);
+  if (typeof this.heartbeatTimer.unref === "function") this.heartbeatTimer.unref();
+  if (typeof this.prekeyTimer.unref === "function") this.prekeyTimer.unref();
 };
 
 E2EEClient.prototype.rawHeartbeat = function() {
-  if (this.socket && this.socket.rawSocket) this.socket.rawSocket.write(Buffer.from([0, 0, 0]));
+  if (this.closing) return;
+  if (this.socket && this.socket.rawSocket) {
+    try {
+      this.socket.rawSocket.write(Buffer.from([0, 0, 0]));
+    } catch (err) {
+      log.verbose("e2ee", "Raw heartbeat write failed: " + err.message);
+    }
+  }
 };
 
 E2EEClient.prototype.stopHeartbeat = function() {
@@ -1274,16 +1738,16 @@ E2EEClient.prototype.readLoop = function() {
         pump();
       },
       function(err) {
+        if (self.closing) return;
         if (self.connected) {
           self.connected = false;
           self.connectPromise = null;
+          self.connectResult = null;
           self.socket = null;
           self.stopHeartbeat();
-          Object.keys(self.pendingIQs).forEach(function(id) {
-            var pending = self.pendingIQs[id];
-            delete self.pendingIQs[id];
-            pending.reject(err);
-          });
+          self.prekeySyncPromise = null;
+          self.prekeyUploadPromise = null;
+          self.rejectPendingIQs(err);
           log.warn("e2ee", "E2EE socket closed: " + err.message);
           if (typeof self.onDisconnect === "function") {
             try { self.onDisconnect(err); } catch (callbackError) {
@@ -1300,8 +1764,14 @@ E2EEClient.prototype.readLoop = function() {
 E2EEClient.prototype.connect = function(callback) {
   var self = this;
   if (this.connected && this.socket) {
-    if (callback) callback(null, { userId: this.ctx.userID, deviceId: this.store ? this.store.jidDevice : 0 });
-    return Promise.resolve({ userId: this.ctx.userID });
+    var current = this.connectResult || {
+      userId: this.ctx.userID,
+      deviceId: this.store ? this.store.jidDevice : 0,
+      prekeySynchronized: this.prekeyState ? Boolean(this.prekeyState.synchronized) : false,
+      prekeySync: this.prekeyState
+    };
+    if (callback) callback(null, current);
+    return Promise.resolve(current);
   }
   if (this.connectPromise) {
     if (callback) {
@@ -1373,11 +1843,25 @@ E2EEClient.prototype.recoverEvictedDevice = function(err) {
   return this._connect();
 };
 
+E2EEClient.prototype._ensureActive = function(generation) {
+  if (this.generation !== generation || this.closing) {
+    throw clientError(
+      "E2EE_CLIENT_CLOSED",
+      "E2EE connection attempt was abandoned because the client was disconnected"
+    );
+  }
+};
+
 E2EEClient.prototype._connect = function() {
   var self = this;
   var storePath = this.ctx.globalOptions.e2eeDevicePath;
   if (!this.store) this.store = DeviceStore.fromFile(storePath);
+  this.closing = false;
+  var generation = this.generation;
+  this.prekeyState = null;
+  this.serverSignedPreKeyVerified = null;
   return this.fetchCat().then(function(cat) {
+    self._ensureActive(generation);
     self.cat = cat;
     var register = self.store.jidDevice
       ? Promise.resolve(self.store.jidDevice)
@@ -1388,6 +1872,7 @@ E2EEClient.prototype._connect = function() {
           return deviceId;
         });
     return register.then(function(deviceId) {
+      self._ensureActive(generation);
       var payload = encodeClientPayload({
         username: self.ctx.userID,
         deviceId: deviceId,
@@ -1405,15 +1890,20 @@ E2EEClient.prototype._connect = function() {
       return noise.connectNoiseSocket(endpoint, options, self.store.noiseKeyPriv, payload);
     });
   }).then(function(socket) {
+    self._ensureActive(generation);
     self.socket = socket;
     return new Promise(function(resolve, reject) {
       var settled = false;
+      var originalHandler = self.handleFrame;
       var timeout = setTimeout(function() {
         if (settled) return;
         settled = true;
-        reject(new Error("E2EE login timed out waiting for success frame."));
+        // Always restore the handler, including on timeout: otherwise every
+        // reconnect wraps handleFrame one more time.
+        self.handleFrame = originalHandler;
+        reject(clientError("E2EE_LOGIN_TIMEOUT", "E2EE login timed out waiting for success frame."));
       }, 15000);
-      var originalHandler = self.handleFrame;
+      if (typeof timeout.unref === "function") timeout.unref();
       self.handleFrame = function(frame) {
         var node = null;
         try {
@@ -1439,33 +1929,70 @@ E2EEClient.prototype._connect = function() {
       self.readLoop();
     });
   }).then(function() {
+    self._ensureActive(generation);
     self.connected = true;
-    return self.sendNode(
-      binary.encodeNode("presence", { type: "available", passive: "false" })
-    );
-  }).then(function() {
-    var sessionId = String((Date.now() + 3 * 24 * 60 * 60 * 1000) % (7 * 24 * 60 * 60 * 1000));
-    return self.sendNode(
-      binary.encodeNode("ib", {}, [
-        binary.encodeNode("unified_session", { id: sessionId }),
-        binary.encodeNode("offline"),
-        binary.encodeNode("dirty", { type: "account_sync" })
-      ])
-    );
-  }).then(function() {
-    return self.sendNode(
-      binary.encodeNode("iq", { id: "active-stream", to: "s.whatsapp.net", type: "set", xmlns: "passive" }, [
-        binary.encodeNode("active")
-      ])
-    );
-  }).then(function() {
-    // Prekeys only matter for sessions other devices open to us, so sending
-    // doesn't wait for the count check (and a possible upload). Failures are
-    // logged inside syncPreKeys, and the heartbeat timer retries it.
-    self.syncPreKeys();
-    self.startHeartbeat();
-    return { userId: self.ctx.userID, deviceId: self.store.jidDevice };
+    return self._completeHandshake();
   });
+};
+
+// Post-login handshake: presence, initial sync state, active stream, the first
+// prekey synchronization and the heartbeat. Split out from _connect so the
+// readiness contract (socket up != prekeys published) can be tested without a
+// live connection.
+E2EEClient.prototype._completeHandshake = function() {
+  var self = this;
+  return Promise.resolve()
+    .then(function() {
+      return self.sendNode(
+        binary.encodeNode("presence", { type: "available", passive: "false" })
+      );
+    })
+    .then(function() {
+      var sessionId = String((Date.now() + 3 * 24 * 60 * 60 * 1000) % (7 * 24 * 60 * 60 * 1000));
+      return self.sendNode(
+        binary.encodeNode("ib", {}, [
+          binary.encodeNode("unified_session", { id: sessionId }),
+          binary.encodeNode("offline"),
+          binary.encodeNode("dirty", { type: "account_sync" })
+        ])
+      );
+    })
+    .then(function() {
+      return self.sendNode(
+        binary.encodeNode("iq", { id: "active-stream", to: "s.whatsapp.net", type: "set", xmlns: "passive" }, [
+          binary.encodeNode("active")
+        ])
+      );
+    })
+    .then(function() {
+      // Wait for the first synchronization before reporting E2EE readiness, so a
+      // caller can tell "socket up" from "prekeys published". A failed
+      // synchronization is reported in the result instead of being hidden.
+      return self.syncPreKeys();
+    })
+    .then(function(state) {
+      self.startHeartbeat();
+      var result = {
+        userId: self.ctx.userID,
+        deviceId: self.store ? self.store.jidDevice : null,
+        connected: true,
+        prekeySynchronized: Boolean(state && state.synchronized),
+        prekeySync: state || null,
+        signedPreKeyId: self.store && self.store.signedPreKey ? Number(self.store.signedPreKey.id) : null,
+        serverAcknowledgedSignedPreKeyId: self.store ? self.store.uploadedSignedPreKeyId : null
+      };
+      if (!state || !state.synchronized) {
+        log.warn(
+          "e2ee",
+          "E2EE socket is connected but prekey synchronization failed (" +
+            (state && state.error ? state.error.code : "unknown") +
+            "). Messages that reference unpublished prekeys will fail to decrypt until it succeeds; " +
+            "it is retried on a timer and on the next server prekey notification."
+        );
+      }
+      self.connectResult = result;
+      return result;
+    });
 };
 
 // Best-effort sender jid for a quoted message: the local history of the
@@ -1996,12 +2523,39 @@ E2EEClient.prototype.downloadMedia = function(attachment, callback) {
     );
 };
 
+E2EEClient.prototype.rejectPendingIQs = function(err) {
+  var self = this;
+  var reason = err || clientError("E2EE_CLIENT_CLOSED", "E2EE client was disconnected");
+  Object.keys(this.pendingIQs || {}).forEach(function(id) {
+    var pending = self.pendingIQs[id];
+    delete self.pendingIQs[id];
+    try {
+      pending.reject(reason);
+    } catch (rejectError) {
+      log.verbose("e2ee", "Pending IQ rejection handler failed: " + rejectError.message);
+    }
+  });
+};
+
+// Deterministic shutdown: timers are cleared, in-flight IQs are rejected, the
+// socket is closed and any connection work still in flight notices that its
+// generation is stale before touching the client again.
 E2EEClient.prototype.disconnect = function() {
+  this.closing = true;
+  this.generation += 1;
   this.stopHeartbeat();
   this.connected = false;
   this.connectPromise = null;
+  this.connectResult = null;
+  this.prekeySyncPromise = null;
+  this.prekeyUploadPromise = null;
+  this.rejectPendingIQs(clientError("E2EE_CLIENT_CLOSED", "E2EE client was disconnected"));
   if (this.socket) {
-    this.socket.end();
+    try {
+      this.socket.end();
+    } catch (err) {
+      log.verbose("e2ee", "E2EE socket close failed: " + err.message);
+    }
     this.socket = null;
   }
 };
