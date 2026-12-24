@@ -501,77 +501,32 @@ E2EEClient.prototype.icdcPost = function(endpoint, form) {
 E2EEClient.prototype.registerDevice = function(fbCat) {
   var self = this;
   var store = this.store;
-  var fetchForm = {
-    fbid: this.ctx.userID,
-    device_id: store.facebookUUID,
+  var regBuf = Buffer.alloc(4);
+  regBuf.writeUInt32BE(store.registrationId);
+  var skeyId = Buffer.alloc(4);
+  skeyId.writeUInt32BE(store.signedPreKey.id);
+  var registerForm = {
+    fbid: self.ctx.userID,
+    fb_cat: fbCat,
     app_id: ICDC_APP_ID,
-    fb_cat: fbCat
+    device_id: store.facebookUUID,
+    e_regid: regBuf.toString("base64"),
+    e_keytype: Buffer.from([5]).toString("base64"),
+    e_ident: store.identityPublic().toString("base64"),
+    e_skey_id: skeyId.subarray(1).toString("base64"),
+    e_skey_val: store.signedPreKey.pub,
+    e_skey_sig: store.signedPreKey.signature
   };
-  return this.icdcPost("fb_icdc_fetch", fetchForm).then(function(fetchResp) {
-    if (fetchResp.status !== 200) {
-      throw new Error("ICDC fetch failed with status " + fetchResp.status);
+  return self.icdcPost("fb_register_v2", registerForm).then(function(registerResp) {
+    if (registerResp.status !== 200) {
+      throw new Error("ICDC register failed with status " + registerResp.status);
     }
-    var identities = (fetchResp.device_identities || []).map(function(id) {
-      return Buffer.from(id, "base64");
-    });
-    var ownIdentity = store.identityPublic();
-    var ownIndex = -1;
-    for (var i = 0; i < identities.length; i++) {
-      if (Buffer.compare(identities[i], ownIdentity) === 0) {
-        ownIndex = i;
-        break;
-      }
+    if (!Number.isInteger(registerResp.wa_device_id) || registerResp.wa_device_id < 0) {
+      throw new Error("ICDC register response did not include a valid WA device ID.");
     }
-    var seq = fetchResp.icdc_seq;
-    if (ownIndex === -1) {
-      ownIndex = identities.length;
-      identities.push(ownIdentity);
-      seq += 1;
-    }
-    var timestamp = Math.floor(Date.now() / 1000);
-    var details = new proto.ProtoWriter()
-      .varint(1, seq)
-      .uint64(2, BigInt(timestamp));
-    identities.forEach(function(identity) {
-      details.bytes(3, identity);
-    });
-    details.varint(4, ownIndex);
-    var unsignedList = details.build();
-    var signature = cryptoUtils.xeddsaSign(store.identityKeyPair.priv, unsignedList);
-    var signedList = new proto.ProtoWriter().bytes(1, unsignedList).bytes(2, signature).build();
-
-    var sorted = identities.slice().sort(Buffer.compare);
-    var hash = cryptoUtils.sha256(Buffer.concat(sorted)).subarray(0, 10);
-
-    var regBuf = Buffer.alloc(4);
-    regBuf.writeUInt32BE(store.registrationId);
-    var skeyId = Buffer.alloc(4);
-    skeyId.writeUInt32BE(store.signedPreKey.id);
-    var registerForm = {
-      fbid: self.ctx.userID,
-      fb_cat: fbCat,
-      app_id: ICDC_APP_ID,
-      device_id: store.facebookUUID,
-      e_regid: regBuf.toString("base64"),
-      e_keytype: Buffer.from([5]).toString("base64"),
-      e_ident: ownIdentity.toString("base64"),
-      e_skey_id: skeyId.subarray(1).toString("base64"),
-      e_skey_val: store.signedPreKey.pub,
-      e_skey_sig: store.signedPreKey.signature,
-      icdc_list: signedList.toString("base64"),
-      icdc_ts: String(timestamp),
-      icdc_seq: String(seq),
-      ihash: hash.toString("base64")
-    };
-    return self.icdcPost("fb_register_v2", registerForm).then(function(registerResp) {
-      if (registerResp.status !== 200) {
-        throw new Error("ICDC register failed with status " + registerResp.status);
-      }
-      return registerResp.wa_device_id;
-    });
+    return registerResp.wa_device_id;
   });
 };
-
 E2EEClient.prototype.sendNode = function(node) {
   var self = this;
   var body = Buffer.isBuffer(node) ? node : binary.encodeNode(node.tag, node.attrs, node.content);
