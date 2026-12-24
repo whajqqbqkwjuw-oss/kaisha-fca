@@ -138,7 +138,62 @@ export interface MessageEditEvent {
   type: 'message:edit'; messageID: string; threadID: string; senderID: string;
   body: string; previousBody: string | null; timestamp: number | null; isGroup: boolean;
 }
-export interface E2EEConnectionInfo { userId: string; deviceId: number; }
+export interface E2EESignedPreKeyState {
+  /** Signed prekey this device currently encrypts with. */
+  currentId: number | null;
+  /** Creation time of the current signed prekey (ms), null when unknown. */
+  createdAt: number | null;
+  ageMs: number | null;
+  /** Every signed prekey still held locally (older IDs remain decryptable). */
+  availableIds: number[];
+  /** ID the server acknowledged for the *current* key; null means unacknowledged. */
+  serverAcknowledgedId: number | null;
+  serverAcknowledgedAt: number | null;
+  needsUpload: boolean;
+}
+export interface E2EEPreKeySyncState {
+  synchronized: boolean;
+  at: number;
+  attempts: number;
+  action: 'none' | 'replenish' | 'upload-signed-prekey' | 'rotate-and-upload' | 'failed';
+  signedPreKeyId?: number | null;
+  serverAcknowledgedSignedPreKeyId?: number | null;
+  serverPreKeyCount?: number | null;
+  serverCountVerified?: boolean;
+  prekeyPoolHealthy?: boolean | null;
+  error: { code: string; message?: string } | null;
+}
+export interface E2EEConnectionInfo {
+  userId: string;
+  deviceId: number;
+  connected?: boolean;
+  /** True only when the initial prekey synchronization received its acknowledgment. */
+  prekeySynchronized?: boolean;
+  prekeySync?: E2EEPreKeySyncState | null;
+  signedPreKeyId?: number | null;
+  serverAcknowledgedSignedPreKeyId?: number | null;
+}
+export interface E2EEStatus {
+  connected: boolean;
+  deviceRegistered: boolean;
+  deviceId: number | null;
+  userId: string | null;
+  signedPreKey: E2EESignedPreKeyState | null;
+  serverAcknowledgedSignedPreKeyId: number | null;
+  /** null until verifyServerSignedPreKey() proves what the server serves. */
+  serverSignedPreKeyVerified: boolean | null;
+  prekeySynchronized: boolean;
+  prekeySync: E2EEPreKeySyncState | null;
+  serverPreKeyCount: number | null;
+  stats: {
+    decrypted: number;
+    decryptFailures: number;
+    retryReceiptsSent: number;
+    prekeySyncs: number;
+    prekeyUploads: number;
+  };
+  lastError: { code: string; message: string; at: number } | null;
+}
 export interface UnsendEvent   { type: 'message:unsend'; messageID: string; threadID: string; senderID: string; timestamp: number; }
 export interface TypingEvent   { type: 'typing';         threadID: string; senderID: string; isTyping: boolean; isGroup: boolean; }
 export interface SeenEvent     { type: 'message:seen';   threadID: string; readerID: string; messageID: string; timestamp: number; }
@@ -177,7 +232,7 @@ export type KaishaEventPayloadMap = {
   'message:react':     ReactionEvent;
   'message:edit':      MessageEditEvent;
   'e2ee:connected':    E2EEConnectionInfo;
-  'e2ee:error':       Error;
+  'e2ee:error':       Error & { code?: string; nonFatal?: boolean };
   'message:unsend':    UnsendEvent;
   'unsend':            UnsendEvent;
   'message:seen':      SeenEvent;
@@ -440,6 +495,17 @@ export interface KaishaClient {
   readonly health:   HealthMonitorInstance;
   listen():          Promise<void>;
   connectE2EE():     Promise<E2EEConnectionInfo>;
+  /** Key-free E2EE readiness state; null when E2EE is disabled. */
+  e2eeStatus():      E2EEStatus | null;
+  /**
+   * Opt-in diagnostic that fetches this device's own prekey bundle to see which
+   * signed prekey the server serves. Consumes one server-side one-time prekey.
+   */
+  verifyE2EEServerSignedPreKey(): Promise<{
+    verified: boolean;
+    serverSignedPreKeyId: number | null;
+    localSignedPreKeyId: number | null;
+  }>;
   disconnect():      void;
   isConnected():     boolean;
   use(plugin: KaishaPlugin, options?: Record<string, unknown>): Promise<void>;

@@ -6,6 +6,83 @@ Versioning: [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased] — E2EE completeness repair
+
+#### Breaking changes
+- `E2EEConnectionInfo` gained optional fields (`connected`, `prekeySynchronized`,
+  `prekeySync`, `signedPreKeyId`, `serverAcknowledgedSignedPreKeyId`). Existing
+  fields (`userId`, `deviceId`) are unchanged.
+- `E2EE uploadPreKeys(count, options?)` now reuses the current signed prekey by
+  default and returns an extra `rotated` flag plus `serverCountVerified`.
+  `serverPreKeyCount` is `null` when the server count could not be verified.
+- `e2ee:error` may now be emitted with `nonFatal = true` and `code =
+  'E2EE_PREKEY_SYNC_FAILED'` while the socket stays connected.
+
+### Fixed
+
+#### Prekey synchronization
+- `getServerPreKeyCount()` rejects with `E2EE_PREKEY_COUNT_UNAVAILABLE` instead
+  of returning `0`, so a network or IQ error can no longer be mistaken for an
+  empty prekey pool.
+- Prekey uploads record `uploadedSignedPreKeyId` only after the server
+  acknowledges the IQ; a rejected or timed-out upload never becomes a
+  successful synchronization.
+- `syncPreKeys()` is single-flight, retries transient failures with bounded
+  backoff, and resolves a state object (`synchronized`, `action`, `error`)
+  instead of swallowing errors.
+- One-time-prekey replenishment no longer rotates the signed prekey. Rotation
+  happens only when the key was replaced or is older than seven days, and the
+  private half is persisted before the public half is uploaded.
+- E2EE readiness is reported separately from socket connectivity: a connected
+  socket with a failed synchronization reports `prekeySynchronized: false`.
+- Startup synchronization is awaited before `connectE2EE()` resolves.
+
+#### Device store
+- Writes are atomic (temporary file + rename) and keep `0600` permissions.
+- A store that exists but cannot be parsed, is missing identity fields, or whose
+  public key does not match its private key now raises
+  `E2EE_DEVICE_STORE_INVALID` instead of being silently replaced with a new
+  identity.
+- Older signed prekeys are retained; `getSignedPreKeyById()` resolves legacy
+  records and numeric/string IDs, and an acknowledgment marker whose key no
+  longer exists is dropped on load.
+- Sessions whose `pendingPreKey` was persisted as raw Buffers by older builds
+  are normalized and still send a valid prekey message after a reload.
+
+#### Signal Protocol
+- A prekey message is authenticated before its one-time prekey is consumed, so a
+  forged message can neither burn a one-time prekey nor install a broken session.
+- Session mutations (ratchet advance, skipped keys) are committed only after the
+  MAC verifies, so rejected messages can no longer corrupt a live session.
+- Skipped-key derivation is bounded (`MAX_SKIP = 2000`); a crafted counter can no
+  longer block the event loop.
+- Malformed messages, missing signed-prekey IDs, unknown senders, duplicates and
+  invalid bundle signatures raise classified errors with safe metadata.
+- Prekey bundles must carry a verifiable signed-prekey signature.
+
+#### Client lifecycle
+- `disconnect()` rejects pending IQs (`E2EE_CLIENT_CLOSED`), clears timers and
+  makes stale in-flight connection work abort instead of touching the client.
+- The login frame handler is always restored, including on timeout.
+- Retry receipts are throttled (at most three per message ID) and are not sent
+  for duplicate or malformed messages.
+- E2EE reconnection in the client uses exponential backoff with a bounded number
+  of attempts instead of a fixed five-second loop.
+
+### Added
+- `client.e2eeStatus()` and `client.verifyE2EEServerSignedPreKey()`.
+- Safe decryption diagnostics that log key IDs and synchronization state only.
+- Offline test suites: `test/e2ee-store.test.js`, `test/e2ee-signal.test.js`,
+  `test/e2ee-prekey-sync.test.js`, `test/e2ee-routing.test.js`.
+
+### Known limitations
+- Live Messenger acceptance (real account, real peer, real MQTT session) is not
+  part of the automated suite; see the final report for the acceptance criteria.
+- A signed prekey whose private half was lost before this release cannot be
+  reconstructed; messages already encrypted to it remain undecryptable.
+
+---
+
 ## [1.2.0] — 2026-08-07
 
 

@@ -202,6 +202,21 @@ async function login(credentials, configOverrides = {}) {
     }
   }
 
+  // E2EE reconnection uses bounded exponential backoff. A successful connection
+  // resets the counter; exhausting the attempts stops retrying and reports it
+  // instead of looping forever.
+  const E2EE_RECONNECT_MAX_ATTEMPTS = 8;
+  const E2EE_RECONNECT_BASE_DELAY_MS = 5_000;
+  const E2EE_RECONNECT_MAX_DELAY_MS = 120_000;
+  let e2eeReconnectAttempt = 0;
+
+  function emitE2EEError(error, extra = {}) {
+    const normalized = error instanceof Error
+      ? error
+      : new Error(typeof error === 'string' ? error : 'Unknown E2EE error');
+    emitter.emit('e2ee:error', Object.assign(normalized, extra));
+  }
+
   function connectE2EE() {
     if (!e2eeAdapter) {
       return Promise.reject(new Error('E2EE support is disabled by config.e2eeEnabled'));
@@ -210,30 +225,81 @@ async function login(credentials, configOverrides = {}) {
 
     e2eeAdapter.context.globalCallback = forwardE2EEEvent;
     e2eeConnectPromise = e2eeAdapter.client.connect().then((info) => {
+      e2eeReconnectAttempt = 0;
       emitter.emit('e2ee:connected', info);
+      if (info && info.prekeySynchronized === false) {
+        const syncError = new Error(
+          'E2EE connected but prekey synchronization did not complete (' +
+            ((info.prekeySync && info.prekeySync.error && info.prekeySync.error.code) || 'unknown') +
+            '); encrypted messages may fail until it succeeds.'
+        );
+        syncError.code = 'E2EE_PREKEY_SYNC_FAILED';
+        syncError.nonFatal = true;
+        emitE2EEError(syncError);
+      }
       return info;
     }).catch((err) => {
       e2eeConnectPromise = null;
-      emitter.emit('e2ee:error', err);
+      emitE2EEError(err);
       throw err;
     });
     return e2eeConnectPromise;
+  }
+
+  function scheduleE2EEReconnect(reason) {
+    if (shuttingDown || !e2eeAdapter) return;
+    if (e2eeReconnectTimer) clearTimeout(e2eeReconnectTimer);
+    if (e2eeReconnectAttempt >= E2EE_RECONNECT_MAX_ATTEMPTS) {
+      const error = new Error(
+        'E2EE reconnection gave up after ' + e2eeReconnectAttempt + ' attempts: ' + reason
+      );
+      error.code = 'E2EE_RECONNECT_EXHAUSTED';
+      logger.error(error.message);
+      emitE2EEError(error);
+      return;
+    }
+    const delay = Math.min(
+      E2EE_RECONNECT_BASE_DELAY_MS * Math.pow(2, e2eeReconnectAttempt),
+      E2EE_RECONNECT_MAX_DELAY_MS
+    );
+    e2eeReconnectAttempt += 1;
+    e2eeReconnectTimer = setTimeout(() => {
+      e2eeReconnectTimer = null;
+      connectE2EE().catch((reconnectError) => {
+        logger.warn('E2EE reconnect attempt ' + e2eeReconnectAttempt + ' failed:', reconnectError.message);
+        scheduleE2EEReconnect(reconnectError.message);
+      });
+    }, delay);
+    if (typeof e2eeReconnectTimer.unref === 'function') e2eeReconnectTimer.unref();
   }
 
   if (e2eeAdapter) {
     e2eeAdapter.client.onDisconnect = (err) => {
       if (shuttingDown) return;
       e2eeConnectPromise = null;
-      emitter.emit('e2ee:error', err);
-      if (e2eeReconnectTimer) clearTimeout(e2eeReconnectTimer);
-      e2eeReconnectTimer = setTimeout(() => {
-        e2eeReconnectTimer = null;
-        connectE2EE().catch((reconnectError) => {
-          logger.warn('E2EE reconnect failed:', reconnectError.message);
-        });
-      }, 5_000);
-      if (typeof e2eeReconnectTimer.unref === 'function') e2eeReconnectTimer.unref();
+      emitE2EEError(err);
+      scheduleE2EEReconnect((err && err.message) || 'socket closed');
     };
+  }
+
+  /** @returns {object|null} Key-free E2EE state for readiness reporting. */
+  function e2eeStatus() {
+    return e2eeAdapter ? e2eeAdapter.client.getStatus() : null;
+  }
+
+  /**
+   * Opt-in diagnostic: asks the server for this device's own prekey bundle to
+   * check which signed prekey it actually hands out. The server removes the
+   * handed-out one-time prekey from the pool, so call it deliberately.
+   *
+   * @returns {Promise<{verified: boolean, serverSignedPreKeyId: number|null, localSignedPreKeyId: number|null}>}
+   */
+  async function verifyE2EEServerSignedPreKey() {
+    if (!e2eeAdapter) throw new Error('E2EE support is disabled by config.e2eeEnabled');
+    await e2eeAdapter.client.connect();
+    const result = await e2eeAdapter.client.verifyServerSignedPreKey();
+    e2eeAdapter.client.serverSignedPreKeyVerified = result.verified;
+    return result;
   }
 
   const syncState = {
@@ -360,6 +426,9 @@ async function login(credentials, configOverrides = {}) {
         if (e2eeAdapter) {
           connectE2EE().catch((err) => {
             logger.warn('E2EE connection failed; regular MQTT listening remains active:', err.message);
+            // The initial attempt is retried with backoff too, not just drops
+            // after a successful connection.
+            scheduleE2EEReconnect(err.message);
           });
         }
         resolve();
@@ -428,6 +497,7 @@ async function login(credentials, configOverrides = {}) {
     shuttingDown = true;
     if (e2eeReconnectTimer) clearTimeout(e2eeReconnectTimer);
     e2eeReconnectTimer = null;
+    e2eeReconnectAttempt = 0;
     if (e2eeAdapter) {
       e2eeAdapter.context.globalCallback = null;
       e2eeAdapter.client.disconnect();
@@ -459,6 +529,8 @@ async function login(credentials, configOverrides = {}) {
     request: requestManager,
     listen,
     connectE2EE,
+    e2eeStatus,
+    verifyE2EEServerSignedPreKey,
     disconnect,
     isConnected: mqttManager.isConnected,
     use,
