@@ -142,10 +142,10 @@ function encodePreKeyNode(key, tag) {
 function encodePreKeyUpload(id, registrationId, identityPub, signedPreKey, preKeys) {
   var regBuf = Buffer.alloc(4);
   regBuf.writeUInt32BE(registrationId);
-  var iq = binary.encodeNode(
-    "iq",
-    { id: id, to: "s.whatsapp.net", type: "set", xmlns: "encrypt" },
-    [
+  return {
+    tag: "iq",
+    attrs: { id: id, to: "s.whatsapp.net", type: "set", xmlns: "encrypt" },
+    content: [
       binary.encodeNode("registration", {}, regBuf),
       binary.encodeNode("type", {}, Buffer.from([5])),
       binary.encodeNode("identity", {}, identityPub),
@@ -158,8 +158,7 @@ function encodePreKeyUpload(id, registrationId, identityPub, signedPreKey, preKe
       ),
       encodePreKeyNode(signedPreKey, "skey")
     ]
-  );
-  return binary.marshal(iq);
+  };
 }
 
 function normalizeThreadJid(threadId) {
@@ -792,7 +791,7 @@ E2EEClient.prototype.getServerPreKeyCount = function() {
 E2EEClient.prototype.uploadPreKeys = function(count) {
   var preKeys = this.store.generatePreKeys(count);
   var signed = this.store.rotateSignedPreKey();
-  var payload = encodePreKeyUpload(
+  var iq = encodePreKeyUpload(
     this.nextId("pk-"),
     this.store.registrationId,
     this.store.identityPublic(),
@@ -801,7 +800,20 @@ E2EEClient.prototype.uploadPreKeys = function(count) {
       return { id: key.id, pub: key.pub };
     })
   );
-  return this.socket.sendFrame(payload);
+  return this.requestIQ(iq, 15000).then(function(response) {
+    if (!response.attrs || response.attrs.type !== "result") {
+      throw new Error("E2EE prekey upload did not receive a successful server acknowledgment");
+    }
+    return this.getServerPreKeyCount();
+  }.bind(this)).then(function(serverCount) {
+    if (serverCount < MIN_PREKEY_COUNT) {
+      throw new Error(
+        "E2EE prekey upload was acknowledged but server count is still below " +
+        MIN_PREKEY_COUNT + " (reported " + serverCount + ")"
+      );
+    }
+    return { uploaded: preKeys.length, signedPreKeyId: signed.id, serverPreKeyCount: serverCount };
+  });
 };
 
 E2EEClient.prototype.syncPreKeys = function() {
