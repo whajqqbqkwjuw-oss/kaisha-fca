@@ -439,8 +439,6 @@ await client.listen();
 const device = await client.connectE2EE();
 console.log('E2EE device connected:', device.deviceId);
 
-// Explicitly send an E2EE text message to a one-to-one encrypted thread.
-await client.api.sendE2EEMessage('RECIPIENT_ID', 'Encrypted message');
 
 client.events.on('e2ee:connected', (info) => {
   console.log('E2EE connected:', info.deviceId);
@@ -449,6 +447,9 @@ client.events.on('e2ee:error', (error) => {
   console.error('E2EE connection error:', error.message);
 });
 ```
+
+For explicit one-to-one encrypted sending, call
+`client.api.sendE2EEMessage(threadID, text)`.
 
 For a live listener check using a local `appstate.json` file, run:
 
