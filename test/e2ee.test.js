@@ -14,6 +14,8 @@ const cryptoUtils = require('../src/e2ee/crypto');
 const signal = require('../src/e2ee/signal');
 const proto = require('../src/e2ee/proto');
 const e2eeClient = require('../src/e2ee/client');
+const { WebSocketServer } = require('ws');
+const createWebSocketStream = require('../src/e2ee/websocket');
 
 function makeSession() {
   return createSession({
@@ -247,6 +249,46 @@ test('E2EE event mapper creates normalized reaction, edit, and unsend events', (
   }, '100', '100');
   assert.equal(unsend.type, 'message_unsend');
   assert.equal(unsend.messageID, 'target');
+});
+
+
+test('E2EE WebSocket stream buffers writes until open and reads frames', async () => {
+  const server = new WebSocketServer({ port: 0 });
+  let stream;
+
+  try {
+    await new Promise((resolve) => server.once('listening', resolve));
+    server.on('connection', (socket) => {
+      socket.on('message', (data) => socket.send(data));
+    });
+
+    const address = server.address();
+    stream = createWebSocketStream(`ws://127.0.0.1:${address.port}`, {
+      perMessageDeflate: false,
+    });
+
+    const response = new Promise((resolve, reject) => {
+      stream.once('data', resolve);
+      stream.once('error', reject);
+    });
+    stream.write(Buffer.from('noise-handshake-frame'));
+
+    const frame = await Promise.race([
+      response,
+      new Promise((_, reject) => setTimeout(
+        () => reject(new Error('E2EE WebSocket stream test timed out')),
+        5_000
+      )),
+    ]);
+    assert.equal(frame.toString(), 'noise-handshake-frame');
+
+    const closed = new Promise((resolve) => stream.once('close', resolve));
+    stream.end();
+    await closed;
+  } finally {
+    if (stream && !stream.destroyed) stream.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 test('E2EE public event names are registered', () => {
