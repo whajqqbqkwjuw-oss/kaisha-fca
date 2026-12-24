@@ -439,6 +439,9 @@ await client.listen();
 const device = await client.connectE2EE();
 console.log('E2EE device connected:', device.deviceId);
 
+// Explicitly send an E2EE text message to a one-to-one encrypted thread.
+await client.api.sendE2EEMessage('RECIPIENT_ID', 'Encrypted message');
+
 client.events.on('e2ee:connected', (info) => {
   console.log('E2EE connected:', info.deviceId);
 });
@@ -455,7 +458,9 @@ the device file.
 
 **Scope:** this implementation handles one-to-one E2EE message decryption and
 selected message events. Encrypted group conversations that require sender-key
-distribution are not supported. E2EE connection failures are reported through
+distribution are not supported. Messages in threads already identified as E2EE
+are sent through the encrypted client automatically; use `sendE2EEMessage` to
+explicitly send an encrypted one-to-one message. E2EE connection failures are reported through
 `e2ee:error`; regular MQTT listening remains available. Set
 `e2eeEnabled: false` to disable E2EE initialization.
 
