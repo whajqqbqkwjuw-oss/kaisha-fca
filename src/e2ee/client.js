@@ -1305,7 +1305,17 @@ E2EEClient.prototype.readLoop = function() {
           self.connectPromise = null;
           self.socket = null;
           self.stopHeartbeat();
+          Object.keys(self.pendingIQs).forEach(function(id) {
+            var pending = self.pendingIQs[id];
+            delete self.pendingIQs[id];
+            pending.reject(err);
+          });
           log.warn("e2ee", "E2EE socket closed: " + err.message);
+          if (typeof self.onDisconnect === "function") {
+            try { self.onDisconnect(err); } catch (callbackError) {
+              log.warn("e2ee", "E2EE disconnect callback failed: " + callbackError.message);
+            }
+          }
         }
       }
     );
