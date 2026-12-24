@@ -832,8 +832,9 @@ E2EEClient.prototype.syncPreKeys = function() {
       log.info("e2ee", "Signed-prekey synchronization required (local ID " +
         self.store.signedPreKey.id + ").");
       // A signed prekey must be published even when the one-time-prekey pool
-      // is healthy. An empty list avoids consuming or replenishing that pool.
-      return self.uploadPreKeys(count < MIN_PREKEY_COUNT ? PREKEY_UPLOAD_COUNT : 0);
+      // is healthy. Upload one one-time key so the request retains the
+      // established non-empty list structure without replenishing the pool.
+      return self.uploadPreKeys(count < MIN_PREKEY_COUNT ? PREKEY_UPLOAD_COUNT : 1);
     }
     if (count < MIN_PREKEY_COUNT) {
       return self.uploadPreKeys(PREKEY_UPLOAD_COUNT);
