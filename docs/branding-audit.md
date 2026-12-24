@@ -42,12 +42,18 @@ Searched case-insensitively for `ST-FCA`, `ST FCA`, `st-fca`, `st_fca`, `stfca`,
 grep -rniE "st[-_ ]?fca|stfca" . --exclude-dir=.git --exclude-dir=node_modules
 ```
 
-**Result: 0 matches.** No ST-FCA branding, description, URL, banner, log line,
-config value or comment exists in the repository, so there was nothing to rename
-and nothing remains that would need a justification to keep.
+**Result: 0 matches in project files.** No ST-FCA branding, description, URL,
+banner, log line, config value or comment exists in any source, documentation,
+example, test or configuration file, so there was nothing to rename and nothing
+remains that would need a justification to keep.
 
 The same search was also applied to the historical `CHANGELOG.md` and to
 `src/e2ee/` (third-party derived code): 0 matches in both.
+
+The only occurrences of the pattern in the whole repository are the 8 lines of
+*this* document (see section 3), which name the search patterns above. They are
+part of the audit record, not project branding, and no code or configuration
+reads them.
 
 The project's previous short name was **Kaisha** (no "ST-FCA" form ever appears
 in this repository). The work therefore consisted of promoting that short name
@@ -85,8 +91,7 @@ ST-FCA reference.
 | `Kaisha version` | `CHANGELOG.md` historical entry | Historical record of an older release note. |
 | `fbapi-unofficial` / `src/e2ee/` notices | `NOTICE`, `src/e2ee/NOTICE.md`, `src/e2ee/LICENSE-MIT`, README | Legally required upstream attribution — must not be removed or rebranded. |
 
-The literal string `ST-FCA` appears nowhere, so there is no reference that has to
-remain for legal or technical reasons.
+| `ST-FCA`, `ST FCA`, `st-fca`, `st_fca`, `stfca`, `st fca` | `docs/branding-audit.md` (section 2, methodology and result) | The audit document names the patterns it searched for, so its own text necessarily contains them. They are documentation only: no source file, configuration, banner, message, package metadata or deployment file contains them. This is the complete list — 8 occurrences, all in this report. |
 
 ---
 
