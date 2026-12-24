@@ -816,7 +816,7 @@ E2EEClient.prototype.uploadPreKeys = function(count) {
     }
     self.store.uploadedSignedPreKeyId = signed.id;
     self.store.save();
-    log.info("e2ee", "Signed-prekey synchronization verified (ID " + signed.id + ").");
+    log.info("e2ee", "Signed-prekey upload acknowledged (ID " + signed.id + "); server one-time-prekey count: " + serverCount + ".");
     return { uploaded: preKeys.length, signedPreKeyId: signed.id, serverPreKeyCount: serverCount };
   });
 };
