@@ -9,7 +9,7 @@
 Built for developers who need a reliable, fully typed, and extensible foundation
 for Messenger bots and automation tools, Kaisha provides real-time event
 streaming over MQTT/WebSocket, a composable plugin and middleware system,
-AES-256-GCM encrypted session storage, connection health monitoring with
+AES-256-GCM encrypted session storage, one-to-one Messenger end-to-end encrypted message support, connection health monitoring with
 automatic recovery, and a suite of dedicated managers for caching, retrying,
 and dispatching HTTP requests — all with zero unnecessary dependencies.
 
@@ -24,6 +24,7 @@ and dispatching HTTP requests — all with zero unnecessary dependencies.
 - [Authentication](#authentication)
 - [Messaging](#messaging)
 - [Real-Time Events](#real-time-events)
+- [End-to-End Encrypted Messages](#end-to-end-encrypted-messages)
 - [Conversation Management](#conversation-management)
 - [Group Management](#group-management)
 - [Message History & Search](#message-history--search)
@@ -416,6 +417,47 @@ ApprovalRequestEvent { type, threadID, actorID, requesterID, timestamp }
 CallEvent            { type, threadID, callID, callerID, callType, status, duration, timestamp }
 ThreadUpdateEvent    { type, updateType, threadID, actorID, timestamp, data }
 ```
+
+---
+
+## End-to-End Encrypted Messages
+
+Kaisha initializes the Messenger E2EE client automatically after the MQTT
+Sync Queue is ready. Incoming one-to-one encrypted text messages are decrypted
+and emitted through the same `message` event used by ordinary conversations.
+
+The E2EE device identity and Signal Protocol keys are stored locally at
+`config.e2eeDevicePath`. The default path is
+`.kaisha/e2ee_device.json`; the file is created with owner-only permissions
+and the `.kaisha/` directory is excluded from Git.
+
+```js
+const client = await login({ type: 'appstate', appstate });
+await client.listen();
+
+// Optional: wait for E2EE device registration / connection explicitly.
+const device = await client.connectE2EE();
+console.log('E2EE device connected:', device.deviceId);
+
+client.events.on('e2ee:connected', (info) => {
+  console.log('E2EE connected:', info.deviceId);
+});
+client.events.on('e2ee:error', (error) => {
+  console.error('E2EE connection error:', error.message);
+});
+```
+
+On first use, Messenger may register Kaisha as an additional encrypted-chat
+device and upload its prekeys. Keep the device file private and persistent
+across restarts. On Render, attach a persistent disk and set
+`KAISHA_E2EE_DEVICE_PATH` to a file path on that disk. Never commit or share
+the device file.
+
+**Scope:** this implementation handles one-to-one E2EE message decryption and
+selected message events. Encrypted group conversations that require sender-key
+distribution are not supported. E2EE connection failures are reported through
+`e2ee:error`; regular MQTT listening remains available. Set
+`e2eeEnabled: false` to disable E2EE initialization.
 
 ---
 
