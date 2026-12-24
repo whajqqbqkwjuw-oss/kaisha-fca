@@ -424,29 +424,113 @@ ThreadUpdateEvent    { type, updateType, threadID, actorID, timestamp, data }
 
 Kaisha initializes the Messenger E2EE client automatically after the MQTT
 Sync Queue is ready. Incoming one-to-one encrypted text messages are decrypted
-and emitted through the same `message` event used by ordinary conversations.
+and emitted through the same `message` event used by ordinary conversations,
+with `isE2EE: true`.
 
-The E2EE device identity and Signal Protocol keys are stored locally at
-`config.e2eeDevicePath`. The default path is
-`.kaisha/e2ee_device.json`; the file is created with owner-only permissions
-and the `.kaisha/` directory is excluded from Git.
+### Lifecycle stages
+
+The four stages are reported separately, because a successful earlier stage is
+not evidence for a later one:
+
+| Stage | Signal |
+| --- | --- |
+| Facebook authentication | `login()` resolves |
+| MQTT / Sync Queue | `connected`, `ready` events |
+| E2EE device socket + prekeys | `e2ee:connected` (`info.prekeySynchronized`) |
+| Decryption of an encrypted message | `message` event with `isE2EE: true` |
 
 ```js
 const client = await login({ type: 'appstate', appstate });
 
 client.events.on('e2ee:connected', (info) => {
-  console.log('E2EE connected:', info.deviceId);
+  console.log('E2EE device socket up:', info.deviceId);
+  console.log('prekeys published:', info.prekeySynchronized);
+  console.log('signed prekey:', info.signedPreKeyId,
+              'server-acknowledged:', info.serverAcknowledgedSignedPreKeyId);
 });
 client.events.on('e2ee:error', (error) => {
-  console.error('E2EE connection error:', error.message);
+  // error.code is set; error.nonFatal === true means E2EE is connected but
+  // prekey publication did not complete.
+  console.error('E2EE error:', error.code, error.message);
 });
 
 await client.listen();
 
-// Optional: wait for E2EE device registration / connection explicitly.
-const device = await client.connectE2EE();
-console.log('E2EE device connected:', device.deviceId);
+// Key-free readiness snapshot at any time:
+console.log(client.e2eeStatus());
 ```
+
+`client.e2eeStatus()` returns socket state, the signed-prekey state
+(current ID, IDs still held locally, the ID the server acknowledged), whether
+the last prekey synchronization succeeded, safe counters, and the last error.
+It never contains private or public key material.
+
+### Signed prekeys and prekey synchronization
+
+* A signed prekey's private half is **persisted before** its public half is
+  uploaded. Every previous signed prekey stays in the device store so messages
+  that reference an older ID remain decryptable.
+* The signed prekey is only **rotated when it was replaced or when it is older
+  than seven days**. Replenishing one-time prekeys reuses the current signed
+  prekey.
+* The local `uploadedSignedPreKeyId` marker records a **server
+  acknowledgment**: it is written only after the upload IQ returns a successful
+  result. It is not proof of what the server currently serves, only proof of
+  what it acknowledged.
+* Prekey synchronization is single-flight: concurrent requests (startup,
+  heartbeat, server `encrypt` notification) share one upload, retries use
+  bounded exponential backoff, and a failed upload never resolves as a
+  successful synchronization (`prekeySync.synchronized === false` with an
+  `error.code`).
+* A failed prekey-count query is reported as `E2EE_PREKEY_COUNT_UNAVAILABLE`, not
+  as a count of zero. An unknown count triggers an upload but is never reported
+  as a healthy pool.
+* `client.connectE2EE()` resolves with `prekeySynchronized`,
+  `signedPreKeyId`, `serverAcknowledgedSignedPreKeyId` and `prekeySync`. A
+  `false` value means the socket is up but peers may not be able to open
+  sessions yet; synchronization is retried on a timer and on the next server
+  prekey notification.
+
+Local state, server-acknowledged state and independently verified server state
+are distinct. `e2eeStatus()` reports the first two. Independent verification of
+what the server actually serves is opt-in, because fetching a prekey bundle
+consumes one of the device's one-time prekeys server-side:
+
+```js
+const e2ee = client.e2eeStatus();       // local + acknowledged state only
+const proof = await client.verifyE2EEServerSignedPreKey();
+// -> { verified, serverSignedPreKeyId, localSignedPreKeyId }
+```
+
+`verifyE2EEServerSignedPreKey()` is not part of the normal lifecycle; treat the
+result as a diagnostic, and validate it against a live account before relying on
+it (see the limitations below).
+
+### Device store safety
+
+The E2EE device identity and Signal Protocol keys are stored locally at
+`config.e2eeDevicePath`. The default path is `.kaisha/e2ee_device.json`; the
+file is created with owner-only permissions (`0600`) and the `.kaisha/`
+directory is excluded from Git.
+
+* Saves are atomic (temporary file + rename), so a crash cannot leave a
+  truncated store behind.
+* A store that exists but cannot be parsed, or whose identity public key does
+  not match its private key, raises `E2EE_DEVICE_STORE_INVALID`. Kaisha never
+  regenerates or deletes an existing identity automatically: restore the file
+  from a backup instead.
+* `KAISHA_E2EE_DEVICE_PATH` points the store elsewhere (for example a Render
+  persistent disk). Keep it private and persistent across restarts.
+
+### Recovering from a missing signed prekey
+
+`No signed prekey <id> for <sender>` means a peer encrypted to a signed prekey
+this device no longer holds. Kaisha logs safe diagnostics (requested ID,
+locally available IDs, current ID, server-acknowledged ID, whether a session
+exists) and asks the sender to re-publish its keys through a retry receipt; the
+sender then opens a fresh session. A private key that was never persisted cannot
+be reconstructed, so messages already encrypted to it stay unreadable. The
+log line is the evidence to check, never the key material.
 
 For explicit one-to-one encrypted sending, call
 `client.api.sendE2EEMessage(threadID, text)`.
@@ -458,25 +542,23 @@ node examples/e2ee-listener.js
 ```
 
 Send `kaisha e2ee test` from another account in a one-to-one encrypted
-conversation. The example should log the decrypted message and send the
-encrypted reply `Kaisha E2EE reply successful.`.
+conversation. The example reports authentication, MQTT, E2EE readiness
+(including prekey synchronization) and only prints a message after it decrypted,
+so it distinguishes "MQTT connected" from "encrypted messages work". It never
+prints cookies, AppState contents, private keys or device-store contents.
+Keep `appstate.json` out of Git.
 
-The example registers event handlers before starting the listener and never
-prints the AppState cookies. Keep `appstate.json` out of Git.
+### Scope and limitations
 
-On first use, Messenger may register Kaisha as an additional encrypted-chat
-device and upload its prekeys. Keep the device file private and persistent
-across restarts. On Render, attach a persistent disk and set
-`KAISHA_E2EE_DEVICE_PATH` to a file path on that disk. Never commit or share
-the device file.
-
-**Scope:** this implementation handles one-to-one E2EE message decryption and
-selected message events. Encrypted group conversations that require sender-key
-distribution are not supported. Messages in threads already identified as E2EE
-are sent through the encrypted client automatically; use `sendE2EEMessage` to
-explicitly send an encrypted one-to-one message. E2EE connection failures are reported through
-`e2ee:error`; regular MQTT listening remains available. Set
-`e2eeEnabled: false` to disable E2EE initialization.
+* One-to-one E2EE decryption and selected message events (reactions, edits,
+  unsends) are supported.
+* Encrypted group conversations that require sender-key distribution are not
+  supported; such frames are acknowledged but not decrypted.
+* Decryption failures for duplicates and malformed payloads are not retried;
+  other failures request at most three retries per message ID.
+* Signed-prekey rotation and replenishment are verified by offline tests only.
+  Live acceptance (see `CHANGELOG.md`) still requires a real Messenger account.
+* Set `e2eeEnabled: false` to disable E2EE initialization entirely.
 
 ---
 
