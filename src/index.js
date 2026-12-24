@@ -286,7 +286,10 @@ async function login(credentials, configOverrides = {}) {
       syncState.syncToken = String(message.syncToken);
     }
     if (message.lastIssuedSeqId !== undefined && message.lastIssuedSeqId !== null) {
-      syncState.sequenceID = String(message.lastIssuedSeqId);
+      const lastIssuedSeqID = Number.parseInt(message.lastIssuedSeqId, 10);
+      if (Number.isSafeInteger(lastIssuedSeqID) && lastIssuedSeqID >= 0) {
+        syncState.sequenceID = lastIssuedSeqID;
+      }
     }
   });
 
