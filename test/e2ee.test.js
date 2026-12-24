@@ -147,6 +147,32 @@ test('E2EE prekey upload waits for server acknowledgment and verifies server cou
   }
 });
 
+test('E2EE prekey replenishment reuses the current signed prekey when rotation is disabled', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-e2ee-upload-reuse-signed-'));
+  try {
+    const store = DeviceStore.fromFile(path.join(directory, 'e2ee_device.json'));
+    const client = new e2eeClient.E2EEClient({ globalOptions: {} }, {});
+    const originalSignedPreKey = store.signedPreKey;
+    let uploadedIQ = null;
+    client.store = store;
+    client.requestIQ = async (iq) => {
+      uploadedIQ = iq;
+      return { attrs: { type: 'result' } };
+    };
+    client.getServerPreKeyCount = async () => 50;
+
+    const result = await client.uploadPreKeys(50, false);
+
+    assert.equal(store.signedPreKey.id, originalSignedPreKey.id);
+    assert.equal(store.signedPreKey.priv, originalSignedPreKey.priv);
+    assert.equal(store.uploadedSignedPreKeyId, originalSignedPreKey.id);
+    assert.equal(result.signedPreKeyId, originalSignedPreKey.id);
+    assert.ok(uploadedIQ.content.some((node) => node.tag === 'skey'));
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('E2EE prekey upload rejects a server IQ error instead of reporting success', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-e2ee-upload-error-'));
   try {
