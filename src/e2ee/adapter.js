@@ -3,6 +3,15 @@
 const { URLSearchParams } = require('node:url');
 const { E2EEClient } = require('./client');
 const { selectCookies, parseSetCookie } = require('../cookies');
+const { toQueryString } = require('../utils');
+
+function computeJazoest(dtsg) {
+  let sum = 0;
+  for (let index = 0; index < String(dtsg || '').length; index++) {
+    sum += String(dtsg).charCodeAt(index);
+  }
+  return '2' + sum;
+}
 
 function createE2EEAdapter({ session, httpClient, logger, devicePath, selfListen = false }) {
   if (!session || !session.data || !session.data.userID) {
@@ -56,9 +65,22 @@ function createE2EEAdapter({ session, httpClient, logger, devicePath, selfListen
 
   const defaultFuncs = {
     async post(url, _jar, form) {
-      const body = new URLSearchParams(
-        Object.entries(form || {}).map(([key, value]) => [key, String(value)])
-      ).toString();
+      const requestForm = {
+        fb_dtsg: session.data.dtsg,
+        fb_dtsg_ag: session.data.fbDtsgAg,
+        jazoest: computeJazoest(session.data.dtsg),
+        __user: session.data.userID,
+        __a: '1',
+        __dyn: '',
+        __csr: '',
+        __req: 'a',
+        __hs: '',
+        dpr: '1',
+        __ccg: 'GOOD',
+        lsd: session.data.siteData,
+        ...form,
+      };
+      const body = toQueryString(requestForm);
       const response = await httpClient.post(url, body, {
         headers: {
           'content-type': 'application/x-www-form-urlencoded',
