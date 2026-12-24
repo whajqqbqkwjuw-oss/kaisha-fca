@@ -30,10 +30,22 @@ async function main() {
     process.stdout.write(`[MQTT] Disconnected (code=${code}).\n`);
   });
 
-  client.events.on('message', (event) => {
+  client.events.on('message', async (event) => {
     process.stdout.write(
-      `[MESSAGE] thread=${event.threadID} sender=${event.senderID} body=${event.body || ''}\n`
+      `[MESSAGE] thread=${event.threadID} sender=${event.senderID} e2ee=${Boolean(event.isE2EE)} body=${event.body || ''}\\n`
     );
+
+    if (event.isE2EE && event.body.trim().toLowerCase() === 'kaisha e2ee test') {
+      try {
+        const result = await client.api.sendE2EEMessage(
+          event.threadID,
+          'Kaisha E2EE reply successful.'
+        );
+        process.stdout.write(`[E2EE REPLY] Sent message ${result.messageID}.\\n`);
+      } catch (error) {
+        process.stderr.write(`[E2EE REPLY ERROR] ${error.message}\\n`);
+      }
+    }
   });
 
   client.events.on('message:react', (event) => {
