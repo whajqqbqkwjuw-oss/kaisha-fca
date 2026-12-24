@@ -44,6 +44,8 @@ export interface KaishaConfig {
   userAgent?:            string;
   autoRead?:             boolean;
   autoSeen?:             boolean;
+  e2eeEnabled?:          boolean;
+  e2eeDevicePath?:       string;
   health?:               HealthConfig;
 }
 
@@ -103,6 +105,7 @@ export function createLogger(options?: { namespace?: string; level?: LogLevel })
 export type KaishaEvent =
   | 'message'          | 'message:unsend'    | 'message:react' | 'message:reply'
   | 'connected'        | 'disconnected'      | 'reconnecting'  | 'error'          | 'ready'
+  | 'message:edit'     | 'e2ee:connected'    | 'e2ee:error'
   | 'typing'           | 'message:seen'
   | 'participant:join' | 'participant:leave'
   | 'admin:promote'    | 'admin:demote'
@@ -130,6 +133,11 @@ export interface ReactionEvent {
   messageID: string; threadID: string; senderID: string;
   reaction: string; action: 'ADD_REACTION' | 'REMOVE_REACTION';
 }
+export interface MessageEditEvent {
+  type: 'message:edit'; messageID: string; threadID: string; senderID: string;
+  body: string; previousBody: string | null; timestamp: number | null; isGroup: boolean;
+}
+export interface E2EEConnectionInfo { userId: string; deviceId: number; }
 export interface UnsendEvent   { type: 'message:unsend'; messageID: string; threadID: string; senderID: string; timestamp: number; }
 export interface TypingEvent   { type: 'typing';         threadID: string; senderID: string; isTyping: boolean; isGroup: boolean; }
 export interface SeenEvent     { type: 'message:seen';   threadID: string; readerID: string; messageID: string; timestamp: number; }
@@ -166,6 +174,9 @@ export type KaishaEventPayloadMap = {
   'message:reply':     MessageEvent;
   'reply':             MessageEvent;
   'message:react':     ReactionEvent;
+  'message:edit':      MessageEditEvent;
+  'e2ee:connected':    E2EEConnectionInfo;
+  'e2ee:error':       Error;
   'message:unsend':    UnsendEvent;
   'unsend':            UnsendEvent;
   'message:seen':      SeenEvent;
@@ -408,6 +419,7 @@ export interface MessengerAPI {
   muteConversation(threadID: string, muteSeconds?: number): Promise<void>;
   unmuteConversation(threadID: string): Promise<void>;
   searchThreads(query: string, options?: { limit?: number }): Promise<ThreadSearchResult[]>;
+  fetchSyncSequenceId(): Promise<string>;
   fetchThreadInfo(threadID: string): Promise<ThreadInfo>;
   fetchThreadParticipants(threadID: string): Promise<ThreadParticipant[]>;
   fetchUserInfo(userID: string): Promise<UserInfo>;
@@ -425,6 +437,7 @@ export interface KaishaClient {
   readonly plugins:  PluginSystem;
   readonly health:   HealthMonitorInstance;
   listen():          Promise<void>;
+  connectE2EE():     Promise<E2EEConnectionInfo>;
   disconnect():      void;
   isConnected():     boolean;
   use(plugin: KaishaPlugin, options?: Record<string, unknown>): Promise<void>;
