@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-1.2.0-orange)](CHANGELOG.md)
 
-**Kaisha** is a production-ready Facebook Messenger library for Node.js 26.7.0.
+**Kaisha** is a production-ready Facebook Messenger library for Node.js 26.x (baseline 26.7.0).
 
 Built for developers who need a reliable, fully typed, and extensible foundation
 for Messenger bots and automation tools, Kaisha provides real-time event
@@ -52,8 +52,13 @@ and dispatching HTTP requests — all with zero unnecessary dependencies.
 
 ## Requirements
 
-- **Node.js 26.7.0**
+- **Node.js ≥ 26.7.0 and < 27.0.0** (`package.json` → `engines.node`)
 - npm ≥ 10
+
+`26.7.0` is the KaishaBotV3 baseline and the version CI pins; the newest `26.x`
+release is tested alongside it, so the declared range is exercised rather than
+assumed. Installs on another major version are refused by npm's engine check
+instead of failing later in a crypto or WebSocket code path.
 
 ---
 
@@ -473,6 +478,11 @@ It never contains private or public key material.
 * The signed prekey is only **rotated when it was replaced or when it is older
   than seven days**. Replenishing one-time prekeys reuses the current signed
   prekey.
+* Every upload ships a **full batch of one-time prekeys** plus the current signed
+  prekey, including an upload that only exists to publish the signed prekey. A
+  partial upload cannot be assumed to be additive server-side, and uploading a
+  single key would leave the pool at exactly one key while the process claimed
+  the keys were synchronized.
 * The local `uploadedSignedPreKeyId` marker records a **server
   acknowledgment**: it is written only after the upload IQ returns a successful
   result. It is not proof of what the server currently serves, only proof of
@@ -485,9 +495,21 @@ It never contains private or public key material.
 * A failed prekey-count query is reported as `E2EE_PREKEY_COUNT_UNAVAILABLE`, not
   as a count of zero. An unknown count triggers an upload but is never reported
   as a healthy pool.
+* **Publishing and pool size are separate facts.** `prekeySynchronized` answers
+  "did the server acknowledge the signed prekey this device publishes?", which is
+  what a peer needs to open a session. The one-time pool is reported as
+  `prekeyPool` / `prekeyPoolHealthy`: `true` (at or above the minimum), `false`
+  (the server says it is low) or `null` (the count could not be read). A low pool
+  is logged as a warning and refilled on the next server notification or timer;
+  it is never reported as healthy, and it never turns a working encrypted device
+  into a false "not ready".
+* The server's acknowledgment and its pool count are separate server-side
+  operations, so a count read immediately after an acknowledgment is re-read a
+  bounded number of times before a low pool is reported.
 * `client.connectE2EE()` resolves with `prekeySynchronized`,
-  `signedPreKeyId`, `serverAcknowledgedSignedPreKeyId` and `prekeySync`. A
-  `false` value means the socket is up but peers may not be able to open
+  `prekeyPoolHealthy`, `prekeyPool`, `signedPreKeyId`,
+  `serverAcknowledgedSignedPreKeyId` and `prekeySync`. A `false`
+  `prekeySynchronized` means the socket is up but peers may not be able to open
   sessions yet; synchronization is retried on a timer and on the next server
   prekey notification.
 
@@ -531,6 +553,58 @@ exists) and asks the sender to re-publish its keys through a retry receipt; the
 sender then opens a fresh session. A private key that was never persisted cannot
 be reconstructed, so messages already encrypted to it stay unreadable. The
 log line is the evidence to check, never the key material.
+
+### Reading the readiness states
+
+Four different milestones are reported separately; one never implies another:
+
+| State | Reported by | Means |
+| --- | --- | --- |
+| Authentication | `appstate` / login result | Facebook accepted the session cookies |
+| MQTT transport | `client.events.on('connected')` | Realtime connection is up |
+| E2EE device socket | `e2ee:connected` → `info.connected` | ICDC/Noise device stream is up |
+| Prekeys published | `info.prekeySynchronized` | The server acknowledged this device's signed prekey |
+| Pool healthy | `info.prekeyPoolHealthy` | The server reports at least the minimum one-time prekeys |
+| Decryption | `message` events | A real encrypted message was decrypted |
+
+`Connected (device=N)` only means the device socket is up. If
+`prekeySynchronized` is `false`, peers may fail to open new sessions even though
+messages that reference prekeys this device already holds still decrypt.
+
+### Troubleshooting the prekey pool
+
+**`server count is still below 5 (reported 1)` / `still reports N prekeys`.**
+Earlier builds could publish the signed prekey with a *single* one-time prekey
+in the same upload, then compare the server's resulting count against the
+minimum of five and fail the whole synchronization. The upload itself was
+correct; the batch was too small, so the "low pool" was a self-inflicted
+condition. Current builds always upload a full batch and report the pool
+separately from publication, so this message no longer aborts synchronization:
+
+```
+[E2EE] Prekey upload acknowledged: signed prekey 4 (reused), one-time prekeys 50.
+[E2EE] Prekey upload acknowledged, but the server reports only 1 one-time prekeys
+       after uploading 50 (target >= 5). Replenishment will be retried.
+[E2EE] E2EE is ready (signed prekey 4 published), but the server reports only 1
+       one-time prekeys (minimum 5). Encryption works; the pool is replenished on
+       the next server notification or timer.
+```
+
+If the count stays low after a full batch, the pool belongs to another
+account/device or the server is not counting this device's uploads; the log
+line states exactly what was uploaded and what the server reported, and
+`e2eeStatus().prekeyPool` carries the same numbers.
+
+**`No signed prekey <id> for <sender>`** — see the section above.
+
+**`E2EE_PREKEY_COUNT_UNAVAILABLE`** — the device could not read its pool size.
+Synchronization still uploads (an unknown count is not an empty pool) and the
+result reports `prekeyPoolHealthy: null` rather than a guess.
+
+**`E2EE_PREKEY_UPLOAD_UNAVAILABLE` / `E2EE_IQ_TIMEOUT`** — the upload did not
+reach the server or the acknowledgment did not arrive in time. Nothing is
+marked acknowledged; the next timer tick, reconnect or server notification
+retries with bounded backoff.
 
 For explicit one-to-one encrypted sending, call
 `client.api.sendE2EEMessage(threadID, text)`.
