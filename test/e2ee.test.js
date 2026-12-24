@@ -183,7 +183,7 @@ test('E2EE signed-prekey synchronization runs even when the one-time-prekey pool
     };
 
     await client.syncPreKeys();
-    assert.deepEqual(uploads, [0]);
+    assert.deepEqual(uploads, [1]);
     assert.equal(store.uploadedSignedPreKeyId, store.signedPreKey.id);
 
     await client.syncPreKeys();
