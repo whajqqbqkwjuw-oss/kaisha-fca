@@ -129,13 +129,13 @@ const appstate  = require('./appstate.json');
 
 const client = await login({ type: 'appstate', appstate });
 
-await client.listen();
-
 client.events.on('message', async (event) => {
   if (event.body === '!ping') {
     await client.api.sendMessage(event.threadID, 'Pong! 🏓');
   }
 });
+
+await client.listen();
 
 process.on('SIGINT', () => { client.disconnect(); process.exit(0); });
 ```
@@ -349,7 +349,7 @@ await client.api.stopTyping('<threadID>');
 
 ## Real-Time Events
 
-Call `await client.listen()` before registering listeners.
+Register event listeners before calling `await client.listen()`. The listener starts receiving events as soon as the Sync Queue is ready, so registering afterward can miss early messages.
 
 ### Core events
 
@@ -361,6 +361,8 @@ client.events.on('message:unsend', (e) => { /* UnsendEvent   */ });
 client.events.on('message:seen',   (e) => { /* SeenEvent     */ });
 client.events.on('typing',         (e) => { /* TypingEvent   */ });
 client.events.on('presence',       (e) => { /* PresenceEvent */ });
+
+await client.listen();
 ```
 
 ### Group events
