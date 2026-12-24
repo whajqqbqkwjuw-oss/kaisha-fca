@@ -13,7 +13,7 @@
 
 const fs     = require('fs');
 const path   = require('path');
-const kaisha = require('../src/index');
+const kaishaFca = require('../src/index');
 
 async function main() {
   const sessionPath = path.resolve(__dirname, '../session.json');
@@ -23,7 +23,7 @@ async function main() {
   }
 
   const appstate = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
-  const client   = await kaisha.login(
+  const client   = await kaishaFca.login(
     { type: 'appstate', appstate },
     { logLevel: 'info' }
   );

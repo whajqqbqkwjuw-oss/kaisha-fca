@@ -2,7 +2,7 @@
 
 /**
  * @module plugins
- * @description Plugin registry and composable middleware pipeline for Kaisha.
+ * @description Plugin registry and composable middleware pipeline for Kaisha FCA.
  *
  * Improvements over the previous version:
  * - Uses typed `PluginError` from `src/errors.js`.

@@ -12,7 +12,7 @@
 
 const fs     = require('fs');
 const path   = require('path');
-const kaisha = require('../src/index');
+const kaishaFca = require('../src/index');
 
 async function main() {
   const rawIDs    = process.env.PARTICIPANT_IDS;
@@ -40,7 +40,7 @@ async function main() {
   }
 
   const appstate = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
-  const client   = await kaisha.login(
+  const client   = await kaishaFca.login(
     { type: 'appstate', appstate },
     { logLevel: 'info' }
   );
@@ -55,7 +55,7 @@ async function main() {
   console.log(`  Participants: ${result.participantIDs.join(', ')}`);
 
   if (result.threadID) {
-    await client.api.sendMessage(result.threadID, 'Hello everyone! 👋 This group was created with Kaisha.');
+    await client.api.sendMessage(result.threadID, 'Hello everyone! 👋 This group was created with Kaisha FCA.');
     console.log('Introductory message sent.');
   }
 

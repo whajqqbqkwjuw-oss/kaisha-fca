@@ -1,9 +1,9 @@
 /**
- * Kaisha — Facebook Messenger Library
+ * Kaisha FCA — Facebook Messenger Library
  * Complete TypeScript declarations.
  *
  * @author Aldwin Padronia
- * @version 1.1.0
+ * @version 1.2.0
  * @license MIT
  */
 

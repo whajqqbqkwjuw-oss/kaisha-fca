@@ -2,7 +2,7 @@
 
 /**
  * @module errors
- * @description Typed error hierarchy for Kaisha.
+ * @description Typed error hierarchy for Kaisha FCA.
  *
  * Using specific error classes lets consumers catch individual failure
  * categories without fragile string-matching.
@@ -17,7 +17,7 @@
  */
 
 /**
- * Base class for all Kaisha errors.
+ * Base class for all Kaisha FCA errors.
  */
 class KaishaError extends Error {
   /**

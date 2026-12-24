@@ -25,8 +25,8 @@ async function main() {
   });
 
   // ── Basic set / get ───────────────────────────────────────────────────────
-  cache.set('greeting', 'Hello, Kaisha!');
-  console.log('get greeting:', cache.get('greeting')); // Hello, Kaisha!
+  cache.set('greeting', 'Hello, Kaisha FCA!');
+  console.log('get greeting:', cache.get('greeting')); // Hello, Kaisha FCA!
   console.log('has greeting:', cache.has('greeting')); // true
 
   // ── Per-entry TTL override ────────────────────────────────────────────────

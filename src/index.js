@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * @module kaisha
- * @description Kaisha — Facebook Messenger Library v1.2.0
+ * @module kaisha-fca
+ * @description Kaisha FCA — Facebook Messenger Library v1.2.0
  *
  * Entry point.  Exports `login` and every public utility so consumers can
  * import precisely what they need.
@@ -55,7 +55,7 @@ const errors = require('./errors');
  */
 
 /**
- * Creates and connects a Kaisha Messenger client.
+ * Creates and connects a Kaisha FCA Messenger client.
  *
  * @param {import('./login').KaishaCredentials}          credentials
  * @param {Partial<import('./config').KaishaConfig>}     [configOverrides={}]
@@ -73,9 +73,9 @@ const errors = require('./errors');
  */
 async function login(credentials, configOverrides = {}) {
   const cfg = loadConfig(configOverrides);
-  const logger = createLogger({ namespace: 'Kaisha', level: cfg.logLevel });
+  const logger = createLogger({ namespace: 'Kaisha FCA', level: cfg.logLevel });
 
-  logger.info('Kaisha v1.2.0 initializing…');
+  logger.info('Kaisha FCA v1.2.0 initializing…');
 
   const httpClient = createHttpClient({
     timeout: cfg.timeout,
@@ -523,7 +523,7 @@ async function login(credentials, configOverrides = {}) {
     mqttManager.disconnect();
     requestManager.clearCache();
     emitter.removeAllListeners();
-    logger.info('Kaisha client disconnected');
+    logger.info('Kaisha FCA client disconnected');
   }
 
   /**
@@ -553,7 +553,7 @@ async function login(credentials, configOverrides = {}) {
     addMiddleware,
   };
 
-  logger.info(`Kaisha client ready (user: ${session.data.userID})`);
+  logger.info(`Kaisha FCA client ready (user: ${session.data.userID})`);
   return client;
 }
 

@@ -1,8 +1,53 @@
 # Changelog
 
-All notable changes to Kaisha are documented in this file.
+All notable changes to Kaisha FCA are documented in this file.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 Versioning: [Semantic Versioning](https://semver.org/).
+
+---
+
+## [Unreleased] — Kaisha FCA identity, author metadata and Render deployment
+
+### Added
+- Render Blueprint (`render.yaml`) deploying the repository root as the
+  `kaisha-fca` web service: `npm ci --no-audit --no-fund` → `npm start`,
+  health check `/health`, `NODE_VERSION` pinned inside `engines.node`.
+- `package-lock.json` (lockfileVersion 3) so `npm ci` is reproducible on Render
+  and in CI.
+- `NOTICE` listing third-party components and their original sources, plus the
+  expanded third-party attribution table in `README.md`.
+- `.env.example` documenting every environment variable the project reads.
+- `CONTRIBUTING.md` and `SECURITY.md` (both referenced by the README).
+- `npm run check:deploy` (`scripts/check-deploy.js`): validates `render.yaml`
+  against `package.json`, then boots the health server and asserts `GET /health`.
+- `test/server.test.js`: covers the health endpoint, `PORT` parsing and the
+  startup banner.
+- Startup banner in `server.js` announcing Kaisha FCA, its version, the author
+  (Aldwin Padronia) and the official Facebook and GitHub links.
+- `project` field in the `/health` payload.
+
+### Changed
+- Project identity is **Kaisha FCA** in documentation, log messages, logger
+  namespaces, comments and the CLI banner. The previous short form was "Kaisha".
+- `package.json` `name` is `kaisha-fca` (was `kaisha`), so published import
+  specifiers are `kaisha-fca`, `kaisha-fca/cache`, `kaisha-fca/retry`,
+  `kaisha-fca/request`, `kaisha-fca/secure`, `kaisha-fca/health`,
+  `kaisha-fca/logger` and `kaisha-fca/session`. Sub-path exports themselves are
+  unchanged; only the package name moved.
+- `package.json` `author` now points at the official Facebook profile; `NOTICE`
+  is included in the published files.
+- `README.md` gained a deployment guide, an environment-variable table, an
+  author identity block and a repository structure that matches the tree.
+
+### Unchanged (deliberate compatibility)
+- Public JavaScript identifiers keep their names: `KaishaError`,
+  `KaishaClient`, `KaishaEventEmitter`, `KaishaConfig`, `KaishaPlugin` and
+  related types. Renaming them would break consumers for a cosmetic change.
+- Environment variables keep the `KAISHA_` prefix (`KAISHA_APPSTATE_JSON`,
+  `KAISHA_E2EE_DEVICE_PATH`, `KAISHA_E2EE_LOG_LEVEL`).
+- The on-disk E2EE device store stays at `.kaisha/e2ee_device.json`.
+- Third-party code and notices are untouched: `src/e2ee/` remains adapted from
+  `fbapi-unofficial` under its original MIT licence (`src/e2ee/LICENSE-MIT`).
 
 ---
 

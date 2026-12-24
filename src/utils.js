@@ -2,7 +2,7 @@
 
 /**
  * @module utils
- * @description Shared utility functions used across all Kaisha modules.
+ * @description Shared utility functions used across all Kaisha FCA modules.
  *
  * Every function in this module is a pure helper with no side-effects and no
  * external dependencies.  All modules import from here — do NOT introduce

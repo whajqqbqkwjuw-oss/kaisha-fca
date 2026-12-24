@@ -17,15 +17,15 @@
 // Usage:
 //   KAISHA_APPSTATE_FILE=./appstate.json node examples/e2ee-listener.js
 //
-// Send the text `kaisha e2ee test` from another account in a one-to-one
+// Send the text `kaisha-fca e2ee test` from another account in a one-to-one
 // encrypted conversation to see a decrypted message and an encrypted reply.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { login } = require('../src');
 
-const REPLY_TEXT = 'Kaisha E2EE reply successful.';
-const TEST_TEXT = 'kaisha e2ee test';
+const REPLY_TEXT = 'Kaisha FCA E2EE reply successful.';
+const TEST_TEXT = 'kaisha-fca e2ee test';
 const DEVICE_FILE =
   process.env.KAISHA_E2EE_DEVICE_PATH ||
   path.join(process.cwd(), '.kaisha', 'e2ee_device.json');

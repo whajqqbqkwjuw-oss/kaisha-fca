@@ -3,7 +3,7 @@
 const { createLogger } = require('../logger');
 
 const logger = createLogger({
-  namespace: 'Kaisha:E2EE',
+  namespace: 'Kaisha FCA:E2EE',
   level: process.env.KAISHA_E2EE_LOG_LEVEL || 'warn',
 });
 

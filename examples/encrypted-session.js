@@ -21,7 +21,7 @@
  */
 
 const path   = require('path');
-const kaisha = require('../src/index');
+const kaishaFca = require('../src/index');
 const {
   createSecureStorage,
   createEncryptedCache,
@@ -60,7 +60,7 @@ async function main() {
       secure: true,
     }));
 
-    client = await kaisha.login(
+    client = await kaishaFca.login(
       { type: 'appstate', appstate },
       { logLevel: 'info' }
     );
@@ -92,7 +92,7 @@ async function main() {
 
     const appstate = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
 
-    client = await kaisha.login(
+    client = await kaishaFca.login(
       { type: 'appstate', appstate },
       { logLevel: 'info' }
     );

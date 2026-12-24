@@ -1,7 +1,7 @@
 {
-  "name": "kaisha",
+  "name": "kaisha-fca",
   "version": "1.2.0",
-  "description": "A production-ready Facebook Messenger library for Node.js with real-time MQTT events, encrypted session storage, connection health monitoring, and a composable plugin system.",
+  "description": "Kaisha FCA — a production-ready Facebook Messenger library for Node.js with real-time MQTT events, encrypted session storage, connection health monitoring, and a composable plugin system. Created and maintained by Aldwin Padronia.",
   "main": "src/index.js",
   "types": "types/index.d.ts",
   "exports": {
@@ -44,9 +44,12 @@
     "test": "node scripts/run-tests.js --integration",
     "test:unit": "node scripts/run-tests.js",
     "test:integration": "node --test test/integration.test.js",
-    "start": "node server.js"
+    "start": "node server.js",
+    "check:deploy": "node scripts/check-deploy.js"
   },
   "keywords": [
+    "kaisha",
+    "kaisha-fca",
     "facebook",
     "messenger",
     "chatbot",
@@ -66,7 +69,7 @@
   ],
   "author": {
     "name": "Aldwin Padronia",
-    "url": "https://github.com/whajqqbqkwjuw-oss"
+    "url": "https://www.facebook.com/share/1BPKkB55RK/"
   },
   "license": "MIT",
   "homepage": "https://github.com/whajqqbqkwjuw-oss/kaisha-fca#readme",
@@ -89,6 +92,7 @@
     "types/",
     "README.md",
     "LICENSE",
+    "NOTICE",
     "CHANGELOG.md"
   ]
 }

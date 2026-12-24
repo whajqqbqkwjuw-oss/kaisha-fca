@@ -2,7 +2,7 @@
 
 /**
  * @module cache
- * @description In-memory Cache Manager for Kaisha.
+ * @description In-memory Cache Manager for Kaisha FCA.
  *
  * Provides a standalone, dependency-free, TTL-aware cache that any internal
  * module can import without touching the encrypted `EncryptedCache` in
@@ -19,7 +19,7 @@
  * - The sweep timer is `unref()`-ed so it does not block Node.js from exiting.
  * - All public methods are synchronous except `getOrFetch`, which accepts an
  *   async loader function.
- * - `CacheManager` is not tied to any specific Kaisha API; it is a pure
+ * - `CacheManager` is not tied to any specific Kaisha FCA API; it is a pure
  *   utility class.
  */
 

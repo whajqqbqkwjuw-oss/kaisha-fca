@@ -11,7 +11,7 @@
  */
 
 const path  = require('path');
-const kaisha = require('../src/index');
+const kaishaFca = require('../src/index');
 
 async function main() {
   const email    = process.env.EMAIL;
@@ -22,7 +22,7 @@ async function main() {
     process.exit(1);
   }
 
-  const client = await kaisha.login(
+  const client = await kaishaFca.login(
     { type: 'email', email, password },
     { logLevel: 'info' }
   );

@@ -1,0 +1,54 @@
+# Render Blueprint — Kaisha FCA
+#
+# Project:  Kaisha FCA
+# Author:   Aldwin Padronia
+# Facebook: https://www.facebook.com/share/1BPKkB55RK/
+# GitHub:   https://github.com/whajqqbqkwjuw-oss/kaisha-fca
+#
+# Deploys the health-check server at the repository root (server.js) with
+# `npm start`. It serves GET/HEAD / and /health and binds 0.0.0.0:$PORT.
+# Validate locally with: npm run check:deploy
+
+services:
+  - type: web
+    name: kaisha-fca
+    runtime: node
+    plan: free
+    region: oregon
+    branch: main
+    autoDeploy: true
+    buildCommand: npm ci --no-audit --no-fund
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      # Render resolves NODE_VERSION first. 26.15.1 is Render's current
+      # default and satisfies package.json engines (>=26.7.0 <27.0.0).
+      - key: NODE_VERSION
+        value: 26.15.1
+      - key: NODE_ENV
+        value: production
+      - key: KAISHA_E2EE_LOG_LEVEL
+        value: info
+      # Secrets (for example KAISHA_APPSTATE_JSON) are set in the Render
+      # Dashboard, never in this file. `sync: false` prompts for the value
+      # during Blueprint creation without storing it in Git.
+      # - key: KAISHA_APPSTATE_JSON
+      #   sync: false
+
+    # ---------------------------------------------------------------------
+    # Persistent E2EE identity (optional, requires a paid plan).
+    #
+    # On the free plan the filesystem is ephemeral, so the E2EE device store
+    # is recreated on each deploy. To keep one identity, remove `plan: free`
+    # above (set a paid plan), uncomment this disk block, and uncomment the
+    # KAISHA_E2EE_DEVICE_PATH variable below it.
+    #
+    # disk:
+    #   name: kaisha-data
+    #   mountPath: /var/data
+    #   sizeGB: 1
+    #
+    # envVars (in addition to the list above):
+    #   - key: KAISHA_E2EE_DEVICE_PATH
+    #     value: /var/data/kaisha/e2ee_device.json
+    # ---------------------------------------------------------------------

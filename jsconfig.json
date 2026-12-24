@@ -9,14 +9,14 @@
     "strictNullChecks": true,
     "baseUrl": ".",
     "paths": {
-      "kaisha": ["src/index.js"],
-      "kaisha/secure": ["src/secure.js"],
-      "kaisha/health": ["src/health.js"],
-      "kaisha/logger": ["src/logger.js"],
-      "kaisha/session": ["src/session.js"],
-      "kaisha/cache": ["src/cache.js"],
-      "kaisha/request": ["src/request.js"],
-      "kaisha/retry": ["src/retry.js"]
+      "kaisha-fca": ["src/index.js"],
+      "kaisha-fca/secure": ["src/secure.js"],
+      "kaisha-fca/health": ["src/health.js"],
+      "kaisha-fca/logger": ["src/logger.js"],
+      "kaisha-fca/session": ["src/session.js"],
+      "kaisha-fca/cache": ["src/cache.js"],
+      "kaisha-fca/request": ["src/request.js"],
+      "kaisha-fca/retry": ["src/retry.js"]
     },
     "lib": ["ES2022"],
     "types": []
