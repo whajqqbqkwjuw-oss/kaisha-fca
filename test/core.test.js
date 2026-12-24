@@ -8,7 +8,7 @@ const path = require('node:path');
 
 const kaisha = require('../src');
 const { loadConfig, DEFAULTS } = require('../src/config');
-const { createSession, loadFromAppState } = require('../src/session');
+const { createClientID, createSession, loadFromAppState } = require('../src/session');
 const { createCacheManager } = require('../src/cache');
 const { createRetryManager } = require('../src/retry');
 const { createRequestManager } = require('../src/request');
@@ -59,6 +59,13 @@ test('AppState conversion extracts cookies and user ID', () => {
   assert.equal(session.data.userID, '123456');
   assert.equal(session.getCookie('xs'), 'session-token');
   assert.equal(session.isValid(), false);
+});
+
+test('Messenger MQTT client identifiers are UUIDs', () => {
+  const first = createClientID();
+  const second = createClientID();
+  assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.notEqual(first, second);
 });
 
 test('AppState conversion rejects missing c_user and non-array input', () => {
