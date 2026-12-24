@@ -19,9 +19,27 @@ module.exports = function createWebSocketStream(url, options = {}) {
       };
 
       if (socket.readyState === WebSocket.CONNECTING) {
-        socket.once('open', send);
-        socket.once('error', callback);
-        socket.once('close', () => callback(new Error('E2EE WebSocket closed before write')));
+        let completed = false;
+        const finishBeforeOpen = (error) => {
+          if (completed) return;
+          completed = true;
+          socket.off('open', onOpen);
+          socket.off('error', onError);
+          socket.off('close', onClose);
+          callback(error);
+        };
+        const onOpen = () => {
+          if (completed) return;
+          completed = true;
+          socket.off('error', onError);
+          socket.off('close', onClose);
+          send();
+        };
+        const onError = (error) => finishBeforeOpen(error);
+        const onClose = () => finishBeforeOpen(new Error('E2EE WebSocket closed before write'));
+        socket.once('open', onOpen);
+        socket.once('error', onError);
+        socket.once('close', onClose);
         return;
       }
       send();
