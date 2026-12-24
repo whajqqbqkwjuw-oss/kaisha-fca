@@ -134,7 +134,10 @@ function createE2EEAdapter({ session, httpClient, logger, devicePath, selfListen
         config.data = new URLSearchParams(
           Object.entries(options.form).map(([key, value]) => [key, String(value)])
         ).toString();
-        config.headers['content-type'] ||= 'application/x-www-form-urlencoded';
+        config.headers['content-type'] ||= 'application/x-www-form-urlencoded; charset=UTF-8';
+        config.headers['sec-fetch-dest'] = 'empty';
+        config.headers['sec-fetch-mode'] = 'cors';
+        config.headers['sec-fetch-site'] = 'cross-site';
       } else if (options.body !== undefined) {
         config.data = options.body;
       }
