@@ -88,6 +88,35 @@ test('E2EE device store persists identity keys with owner-only file permissions'
   }
 });
 
+test('E2EE signed prekey rotation persists private keys before server use', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-e2ee-signed-prekey-'));
+  const file = path.join(directory, 'e2ee_device.json');
+  try {
+    const first = DeviceStore.fromFile(file);
+    const original = first.signedPreKey;
+    const rotated = first.rotateSignedPreKey();
+
+    assert.equal(rotated.id, original.id + 1);
+    assert.equal(first.getSignedPreKeyById(original.id).priv, original.priv);
+    assert.equal(first.getSignedPreKeyById(rotated.id).priv, rotated.priv);
+
+    const restored = DeviceStore.fromFile(file);
+    assert.equal(restored.signedPreKey.id, rotated.id);
+    assert.equal(restored.getSignedPreKeyById(original.id).priv, original.priv);
+    assert.equal(restored.getSignedPreKeyById(rotated.id).priv, rotated.priv);
+    assert.equal(
+      cryptoUtils.xeddsaVerify(
+        restored.identityPublic(),
+        Buffer.concat([Buffer.from([5]), Buffer.from(restored.signedPreKey.pub, 'base64')]),
+        Buffer.from(restored.signedPreKey.signature, 'base64')
+      ),
+      true
+    );
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('E2EE configuration defaults to enabled with a private device file path', () => {
   const config = loadConfig({ health: { enabled: false } });
   assert.equal(config.e2eeEnabled, true);
