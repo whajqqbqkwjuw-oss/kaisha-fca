@@ -164,9 +164,14 @@ async function login(credentials, configOverrides = {}) {
     if (event.type === 'message') {
       emitter.emit('message', event);
     } else if (event.type === 'message_reaction') {
-      emitter.emit('message:react', { ...event, type: 'message:react' });
+      emitter.emit('message:react', {
+        ...event,
+        type: 'message:react',
+        reaction: event.reaction || '',
+        action: event.reaction == null ? 'REMOVE_REACTION' : 'ADD_REACTION',
+      });
     } else if (event.type === 'message_edit') {
-      emitter.emit('message:edit', event);
+      emitter.emit('message:edit', { ...event, type: 'message:edit' });
     } else if (event.type === 'message_unsend') {
       const normalized = { ...event, type: 'message:unsend' };
       emitter.emit('message:unsend', normalized);
