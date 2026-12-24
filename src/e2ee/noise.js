@@ -306,6 +306,7 @@ function connectNoiseSocket(url, options, noiseKeyPriv, clientPayload) {
     var timer = setTimeout(function() {
       if (!settled) {
         settled = true;
+        rawSocket.stream.destroy();
         reject(new Error("E2EE handshake timed out"));
       }
     }, 15000);
@@ -334,6 +335,7 @@ function connectNoiseSocket(url, options, noiseKeyPriv, clientPayload) {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        rawSocket.stream.destroy();
         reject(err);
       }
     );
