@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { SessionError } = require('./errors');
+const { normalizeCookieRecord } = require('./cookies');
 
 /**
  * @typedef {object} SessionData
@@ -55,6 +56,7 @@ function createSession(initial = {}) {
   /** @type {SessionData} */
   const data = {
     cookies: {},
+    cookieDetails: [],
     userID: '',
     clientID: '',
     dtsg: '',
@@ -65,6 +67,7 @@ function createSession(initial = {}) {
   };
 
   /** @param {string} name @returns {string|undefined} */
+  if (!Array.isArray(data.cookieDetails)) data.cookieDetails = [];
   const getCookie = (name) => data.cookies[name];
 
   /** @param {Record<string,string>} c */
@@ -129,6 +132,7 @@ function loadFromAppState(appstate) {
   }
 
   const cookies = Object.create(null);
+  const cookieDetails = [];
 
   for (const entry of appstate) {
     if (!entry || typeof entry !== 'object') continue;
@@ -137,6 +141,8 @@ function loadFromAppState(appstate) {
 
     if (typeof cookieName === 'string' && typeof entry.value === 'string') {
       cookies[cookieName] = entry.value;
+      const record = normalizeCookieRecord({ ...entry, name: cookieName });
+      if (record) cookieDetails.push(record);
     }
   }
 
@@ -146,7 +152,7 @@ function loadFromAppState(appstate) {
     );
   }
 
-  return createSession({ cookies, userID: cookies['c_user'] });
+  return createSession({ cookies, cookieDetails, userID: cookies['c_user'] });
 }
 
 module.exports = { createClientID, createSession, loadSession, loadFromAppState };
