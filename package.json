@@ -40,7 +40,10 @@
   },
   "scripts": {
     "verify": "node -e \"const k=require('.');console.log('Exports OK:',Object.keys(k).sort().join(', '));\"",
-    "lint": "node --check src/*.js"
+    "lint": "node scripts/check-syntax.js",
+    "test": "node --test",
+    "test:unit": "node --test test/core.test.js",
+    "test:integration": "node --test test/integration.test.js"
   },
   "keywords": [
     "facebook",
