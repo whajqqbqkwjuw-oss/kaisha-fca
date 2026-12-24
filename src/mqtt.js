@@ -35,6 +35,10 @@ const MQTT_KEEPALIVE         = 10;
 const MQTT_CONNECT_TIMEOUT   = 30_000;
 const MQTT_CLOSE_CODE_NORMAL = 1000;  // Normal closure
 
+function buildMqttUrl(sessionNumber) {
+  return `${MQTT_HOST}?sid=${encodeURIComponent(String(sessionNumber))}`;
+}
+
 /*
  * MQTT packet type constants (first nibble of first byte).
  */
@@ -952,8 +956,7 @@ function createMqttManager(
      * sid = random session number (matches `s` in username JSON)
      * cid = UUID (matches `d` in username JSON)
      */
-    const mqttUrl =
-      `${MQTT_HOST}?sid=${sessionNumber}`;
+    const mqttUrl = buildMqttUrl(sessionNumber);
 
     logger.info('Connecting to Messenger MQTT broker…');
     logger.debug(`MQTT endpoint: ${MQTT_HOST}?sid=...`);
@@ -1288,4 +1291,5 @@ module.exports = {
   _MQTT_CONNECT_FLAGS:    MQTT_CONNECT_FLAGS,
   _MQTT_HOST:              MQTT_HOST,
   _MQTT_ORIGIN:            MQTT_ORIGIN,
+  _buildMqttUrl:           buildMqttUrl,
 };
