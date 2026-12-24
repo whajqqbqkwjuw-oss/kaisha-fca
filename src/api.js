@@ -281,8 +281,8 @@ function createAPI(session, httpClient, logger) {
     }
 
     const raw = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-    const cleaned = raw.replace(/^for\\s*\\(;;\\);/, '').trim();
-    const records = cleaned.split(/\\r?\\n/).filter((line) => line.trim() !== '').map((line) => {
+    const cleaned = raw.replace(/^for\s*\(;;\);/, '').trim();
+    const records = cleaned.split(/\r?\n/).filter((line) => line.trim() !== '').map((line) => {
       try {
         return JSON.parse(line);
       } catch (err) {
