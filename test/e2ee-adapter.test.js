@@ -65,7 +65,7 @@ test('E2EE GraphQL parser reports safe response metadata for non-JSON responses'
 });
 
 
-test('ICDC form requests use cross-site fetch metadata and URL-encoded bodies', async () => {
+test('ICDC registration uses one fb_register_v2 form request with cross-site metadata', async () => {
   const session = createSession({
     userID: '100000000000001',
     dtsg: 'csrf-token',
@@ -87,7 +87,7 @@ test('ICDC form requests use cross-site fetch metadata and URL-encoded bodies', 
       return {
         status: 200,
         headers: { 'content-type': 'application/json' },
-        data: JSON.stringify({ status: 200, device_identities: [], icdc_seq: 0 })
+        data: JSON.stringify({ status: 200, wa_device_id: 42 })
       };
     }
   };
@@ -98,12 +98,20 @@ test('ICDC form requests use cross-site fetch metadata and URL-encoded bodies', 
     devicePath: '/tmp/kaisha-e2ee-icdc-request-test.json'
   });
 
-  await client.icdcPost('fb_icdc_fetch', {
+  const registerForm = {
     fbid: '100000000000001',
-    device_id: 'device-uuid',
+    fb_cat: 'cat-token',
     app_id: '256002347743983',
-    fb_cat: 'cat-token'
-  });
+    device_id: 'device-uuid',
+    e_regid: 'AAAAAQ==',
+    e_keytype: 'BQ==',
+    e_ident: 'identity-public-key',
+    e_skey_id: 'AAAB',
+    e_skey_val: 'signed-prekey-public',
+    e_skey_sig: 'signed-prekey-signature'
+  };
+  const response = await client.icdcPost('fb_register_v2', registerForm);
+  assert.equal(response.wa_device_id, 42);
 
   assert.equal(captured.method, 'POST');
   assert.equal(captured.headers['content-type'], 'application/x-www-form-urlencoded; charset=UTF-8');
@@ -114,7 +122,10 @@ test('ICDC form requests use cross-site fetch metadata and URL-encoded bodies', 
   assert.equal(captured.headers.Referer, 'https://www.messenger.com/messages/');
   assert.equal(
     captured.data,
-    'fbid=100000000000001&device_id=device-uuid&app_id=256002347743983&fb_cat=cat-token'
+    'fbid=100000000000001&fb_cat=cat-token&app_id=256002347743983&device_id=device-uuid&e_regid=AAAAAQ%3D%3D&e_keytype=BQ%3D%3D&e_ident=identity-public-key&e_skey_id=AAAB&e_skey_val=signed-prekey-public&e_skey_sig=signed-prekey-signature'
   );
+  assert.equal(captured.data.includes('icdc_list='), false);
+  assert.equal(captured.data.includes('icdc_seq='), false);
+  assert.equal(captured.data.includes('ihash='), false);
   client.disconnect();
 });
