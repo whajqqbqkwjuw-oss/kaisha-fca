@@ -11,6 +11,7 @@
  *   kept for compatibility with existing `save()` call sites that are not async).
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { SessionError } = require('./errors');
@@ -35,6 +36,14 @@ const { SessionError } = require('./errors');
  * @property {function} isValid
  * @property {function} save
  */
+
+/**
+ * Creates the UUID client identifier used by the Messenger MQTT session.
+ * @returns {string}
+ */
+function createClientID() {
+  return crypto.randomUUID();
+}
 
 /**
  * Creates a Session container from initial data.
@@ -140,4 +149,4 @@ function loadFromAppState(appstate) {
   return createSession({ cookies, userID: cookies['c_user'] });
 }
 
-module.exports = { createSession, loadSession, loadFromAppState };
+module.exports = { createClientID, createSession, loadSession, loadFromAppState };
