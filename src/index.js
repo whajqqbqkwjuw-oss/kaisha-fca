@@ -177,7 +177,7 @@ async function login(credentials, configOverrides = {}) {
 
   mqttManager.on('/t_ms', (payload) => {
     let raw = Buffer.isBuffer(payload) ? payload.toString('utf8') : String(payload);
-    raw = raw.replace(/^\\d+/, '').trim();
+    raw = raw.replace(/^\d+/, '').trim();
     let message;
     try {
       message = JSON.parse(raw);
