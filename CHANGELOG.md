@@ -1,8 +1,107 @@
 # Changelog
 
-All notable changes to Kaisha are documented in this file.
+All notable changes to Kaisha FCA are documented in this file.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 Versioning: [Semantic Versioning](https://semver.org/).
+
+---
+
+## [Unreleased] — Universal media, Groups administration, honest capability reporting
+
+### Added
+- **Universal media pipeline** (`src/media/`): 43 formats detected from file
+  signatures (`mime.js`, `detect.js`), structural inspectors for images, video
+  and audio (`image.js`, `video.js`, `audio.js`), a five-stage validation
+  pipeline (`validate.js`), a temporary-file store (`cleanup.js`), source
+  resolution for paths, Buffers, streams and remote URLs (`sources.js`),
+  streaming multipart uploads with progress and bounded retries (`upload.js`),
+  opt-in conversion via ffmpeg/ImageMagick (`conversion.js`) and the
+  `createMediaPipeline()` facade (`index.js`).
+- `client.api.sendMedia(threadID, sources, options)` — validated, streamed,
+  confirmed-before-success multi-attachment sending.
+- `client.api.uploadMedia(sources, options)` — upload without sending.
+- `client.api.sendSticker(threadID, stickerID)` — stickers sent by ID.
+- `client.media` — `detect`, `validate`, `prepare`, `prepareMany`, `upload`,
+  `uploadMany`, `convert`, `capabilities()`.
+- **Groups administration** (`src/groups.js`) via the Relay GraphQL client
+  (`src/graphql.js`): group info, permissions, rules, member search, feed with
+  paging, publish/edit/delete/pin/unpin posts, comments and replies, reactions
+  and reaction lists, join-request approval/decline, invite, remove, block, and
+  name/description updates.
+- Permission gating for privileged group operations: `PermissionError` when the
+  account is not an admin; `permissionVerified: false` when Facebook exposes no
+  admin flag. `permissions().isModerator` is `null` because Facebook does not
+  expose it.
+- Honest capability objects for **Pages** (`src/pages.js`) and **Stories**
+  (`src/stories.js`): `availability()` and `unsupported(operation)` explain why
+  each operation cannot be served by the web surface and point at the Graph API.
+- New typed errors: `GraphQLRequestError`, `PermissionError`,
+  `NotSupportedError`.
+- New package export `kaisha-fca/media`; new root exports `createMediaPipeline`,
+  `mediaFormats`, `detectMedia`, `validateMedia`.
+- Documentation: `docs/media.md`, `docs/groups.md`,
+  `docs/facebook-capabilities.md`; examples `send-media.js`,
+  `media-capabilities.js`, `group-admin.js`, `unsupported-features.js`.
+- Tests: `media-detect`, `media-validate`, `media-sources`, `media-upload`,
+  `media-conversion`, `media-api`, `graphql`, `groups`, `pages-stories`
+  (105 new cases).
+
+### Fixed
+- Retry backoff no longer `unref()`s its timer, so an awaited retry cannot be
+  abandoned when nothing else holds the event loop open.
+- The temporary store registers itself only after construction (previously it
+  referenced the store before initialisation).
+- `parseCount()` no longer reads the "m" of "members" as a "millions" suffix
+  (`"12,345 members"` → `12345`, not `12345000000`).
+- `stsd` sample-entry fourcc is read at the correct payload offset, restoring
+  video codec detection.
+
+### Changed
+- `src/api.js` builds its media pipeline lazily and tolerates a logger without
+  `child()`, preserving backward compatibility for custom loggers and tests.
+
+## [Unreleased] — Kaisha FCA identity, author metadata and Render deployment
+
+### Added
+- Render Blueprint (`render.yaml`) deploying the repository root as the
+  `kaisha-fca` web service: `npm ci --no-audit --no-fund` → `npm start`,
+  health check `/health`, `NODE_VERSION` pinned inside `engines.node`.
+- `package-lock.json` (lockfileVersion 3) so `npm ci` is reproducible on Render
+  and in CI.
+- `NOTICE` listing third-party components and their original sources, plus the
+  expanded third-party attribution table in `README.md`.
+- `.env.example` documenting every environment variable the project reads.
+- `CONTRIBUTING.md` and `SECURITY.md` (both referenced by the README).
+- `npm run check:deploy` (`scripts/check-deploy.js`): validates `render.yaml`
+  against `package.json`, then boots the health server and asserts `GET /health`.
+- `test/server.test.js`: covers the health endpoint, `PORT` parsing and the
+  startup banner.
+- Startup banner in `server.js` announcing Kaisha FCA, its version, the author
+  (Aldwin Padronia) and the official Facebook and GitHub links.
+- `project` field in the `/health` payload.
+
+### Changed
+- Project identity is **Kaisha FCA** in documentation, log messages, logger
+  namespaces, comments and the CLI banner. The previous short form was "Kaisha".
+- `package.json` `name` is `kaisha-fca` (was `kaisha`), so published import
+  specifiers are `kaisha-fca`, `kaisha-fca/cache`, `kaisha-fca/retry`,
+  `kaisha-fca/request`, `kaisha-fca/secure`, `kaisha-fca/health`,
+  `kaisha-fca/logger` and `kaisha-fca/session`. Sub-path exports themselves are
+  unchanged; only the package name moved.
+- `package.json` `author` now points at the official Facebook profile; `NOTICE`
+  is included in the published files.
+- `README.md` gained a deployment guide, an environment-variable table, an
+  author identity block and a repository structure that matches the tree.
+
+### Unchanged (deliberate compatibility)
+- Public JavaScript identifiers keep their names: `KaishaError`,
+  `KaishaClient`, `KaishaEventEmitter`, `KaishaConfig`, `KaishaPlugin` and
+  related types. Renaming them would break consumers for a cosmetic change.
+- Environment variables keep the `KAISHA_` prefix (`KAISHA_APPSTATE_JSON`,
+  `KAISHA_E2EE_DEVICE_PATH`, `KAISHA_E2EE_LOG_LEVEL`).
+- The on-disk E2EE device store stays at `.kaisha/e2ee_device.json`.
+- Third-party code and notices are untouched: `src/e2ee/` remains adapted from
+  `fbapi-unofficial` under its original MIT licence (`src/e2ee/LICENSE-MIT`).
 
 ---
 

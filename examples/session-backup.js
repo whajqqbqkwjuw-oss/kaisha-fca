@@ -4,7 +4,7 @@
  * Example: Session Backup and Restore
  *
  * Demonstrates backing up a live session to an encrypted file, then restoring
- * it so a new Kaisha client can be created without a fresh login.
+ * it so a new Kaisha FCA client can be created without a fresh login.
  *
  * Workflow:
  *   1. Login using session.json
@@ -19,7 +19,7 @@
 
 const fs     = require('fs');
 const path   = require('path');
-const kaisha = require('../src/index');
+const kaishaFca = require('../src/index');
 const {
   backupSession,
   restoreSession,
@@ -45,7 +45,7 @@ async function main() {
 
   // ── Step 1: Login ─────────────────────────────────────────────────────────
   console.log('Logging in…');
-  const client1 = await kaisha.login(
+  const client1 = await kaishaFca.login(
     { type: 'appstate', appstate },
     { logLevel: 'info' }
   );
@@ -73,7 +73,7 @@ async function main() {
     })
   );
 
-  const client2 = await kaisha.login(
+  const client2 = await kaishaFca.login(
     { type: 'appstate', appstate: restoredAppstate },
     { logLevel: 'info' }
   );

@@ -2,7 +2,7 @@
 
 /**
  * @module logger
- * @description Structured, namespaced, coloured logger for Kaisha.
+ * @description Structured, namespaced, coloured logger for Kaisha FCA.
  *
  * Improvements over the previous version:
  * - `formatValue` handles `BigInt`, `Symbol`, and `undefined` explicitly.
@@ -90,14 +90,14 @@ function formatValue(v) {
  * Creates a logger.
  *
  * @param {object}   [opts={}]
- * @param {string}   [opts.namespace='Kaisha'] - Bracket-enclosed label shown on every line.
+ * @param {string}   [opts.namespace='Kaisha FCA'] - Bracket-enclosed label shown on every line.
  * @param {LogLevel} [opts.level='info']       - Minimum level to emit.
  * @param {number}   [opts._minLevel]          - Internal: resolved minimum level integer.
  * @param {Record<string, unknown>} [opts._fields] - Internal: extra key-value pairs to prefix.
  * @returns {Logger}
  */
 function createLogger({
-  namespace  = 'Kaisha',
+  namespace  = 'Kaisha FCA',
   level      = 'info',
   _minLevel,
   _fields,
@@ -155,7 +155,7 @@ function createLogger({
      * @example
      * const log = logger.withFields({ threadID: '123', attempt: 1 });
      * log.info('Sending message');
-     * // → … [Kaisha:API] INFO  threadID=123 attempt=1 Sending message
+     * // → … [Kaisha FCA:API] INFO  threadID=123 attempt=1 Sending message
      */
     withFields(fields) {
       return createLogger({

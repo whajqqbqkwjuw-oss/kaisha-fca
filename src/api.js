@@ -5,12 +5,18 @@
  * @description High-level Messenger API: messaging, group management,
  * attachments, message history, search, forward, quote-reply, voice messages,
  * documents, attachment downloads, shared media, nicknames, admin controls,
- * group leaving, reaction removal, and conversation management.
+ * group leaving, reaction removal, conversation management, plus the universal
+ * media pipeline (sendMedia / uploadMedia) and sticker messages.
  */
 
 const { toQueryString } = require('./utils');
 const { uploadAttachments } = require('./upload');
 const { downloadFile, downloadFiles } = require('./download');
+const { createMediaPipeline } = require('./media');
+const { createGroupsAPI } = require('./groups');
+const { createPagesAPI } = require('./pages');
+const { createStoriesAPI } = require('./stories');
+const { UploadError, MediaValidationError } = require('./errors');
 
 const GRAPH_API_BASE  = 'https://www.facebook.com/api/graphql/';
 const MESSENGER_SEND  = 'https://www.facebook.com/messaging/send/';
@@ -2064,6 +2070,214 @@ function createAPI(session, httpClient, logger) {
   }
 
   /**
+   * Facebook Groups administration (posts, comments, reactions, membership,
+   * group settings) through the web GraphQL surface.
+   *
+   * @type {ReturnType<typeof createGroupsAPI>}
+   */
+  const groups = createGroupsAPI({ session, httpClient, logger });
+
+  /**
+   * Pages capability object. Facebook Page management is not reachable through
+   * the web GraphQL surface this library drives; see src/pages.js.
+   */
+  const pages = createPagesAPI();
+
+  /**
+   * Stories capability object. The story composer/viewer doc IDs are not
+   * verified in this project; see src/stories.js.
+   */
+  const stories = createStoriesAPI();
+
+  /**
+   * Universal media pipeline bound to this session. Detects formats from file
+   * signatures, validates size/structure, and streams uploads with retries.
+   *
+   * Built lazily so a client that never touches media creates no temp
+   * directory and registers no process hooks. A minimal logger without
+   * `child()` is accepted for backward compatibility.
+   *
+   * @returns {ReturnType<typeof createMediaPipeline>}
+   */
+  function getMedia() {
+    if (!mediaPipeline) {
+      const mediaLogger = typeof logger.child === 'function' ? logger.child('Media') : logger;
+      mediaPipeline = createMediaPipeline({ session, httpClient, logger: mediaLogger });
+    }
+    return mediaPipeline;
+  }
+
+  /** @type {ReturnType<typeof createMediaPipeline>|null} */
+  let mediaPipeline = null;
+
+  /**
+   * Uploads media without sending a message. Every file is validated first and
+   * an attachment is only returned when Facebook confirms it with an ID.
+   *
+   * @param {Array<string|Buffer|import('stream').Readable|object>} sources 1–25 files.
+   * @param {object} [options={}]
+   * @param {string} [options.category]      Force the expected category (image/video/audio/document).
+   * @param {string} [options.mimeType]      Declared MIME type when known.
+   * @param {string} [options.convert]       Opt-in conversion target format id.
+   * @param {Function} [options.onProgress]  Progress callback ({ uploaded, total, percent }).
+   * @returns {Promise<object[]>} Uploaded attachment descriptors.
+   */
+  async function uploadMedia(sources, options = {}) {
+    const list = Array.isArray(sources) ? sources : [sources];
+    const media = getMedia();
+    const prepared = await media.prepareMany(list, {
+      category: options.category,
+      mimeType: options.mimeType,
+      convert: options.convert,
+      allowMimeMismatch: options.allowMimeMismatch,
+      ffmpegPath: options.ffmpegPath,
+    });
+    try {
+      const result = await media.uploadMany(prepared, { onProgress: options.onProgress });
+      if (result.failed) {
+        const error = result.failed.error;
+        if (error && result.uploaded.length > 0) {
+          error.partialUploads = result.uploaded;
+        }
+        throw error;
+      }
+      return result.uploaded;
+    } finally {
+      await Promise.all(prepared.map((item) => item.cleanup().catch(() => {})));
+    }
+  }
+
+  /**
+   * Sends one or more media files to a thread through the universal pipeline.
+   *
+   * Unlike `sendAttachments`, this validates every file before uploading,
+   * streams it (no full-file buffering), retries transient upload failures, and
+   * fails — rather than returning `{ messageID: null }` — when Facebook does not
+   * confirm the message.
+   *
+   * @param {string} threadID
+   * @param {Array<string|Buffer|import('stream').Readable|object>} sources 1–25 files.
+   * @param {object} [options={}]
+   * @param {string} [options.caption='']
+   * @param {string} [options.category]
+   * @param {string} [options.mimeType]
+   * @param {string} [options.convert]
+   * @param {Function} [options.onProgress]
+   * @returns {Promise<{ messageID: string, attachments: object[], warnings: string[] }>}
+   */
+  async function sendMedia(threadID, sources, options = {}) {
+    if (typeof threadID !== 'string' || threadID.trim() === '') {
+      throw new MediaValidationError('sendMedia: threadID must be a non-empty string', { field: 'threadID', reason: 'MEDIA_INVALID_ARGUMENT' });
+    }
+    const list = Array.isArray(sources) ? sources : [sources];
+    if (list.length === 0) {
+      throw new MediaValidationError('sendMedia: provide at least one media file', { field: 'sources', reason: 'MEDIA_NO_SOURCES' });
+    }
+    const caption = typeof options.caption === 'string' ? options.caption : '';
+
+    const media = getMedia();
+    const prepared = await media.prepareMany(list, {
+      category: options.category,
+      mimeType: options.mimeType,
+      convert: options.convert,
+      allowMimeMismatch: options.allowMimeMismatch,
+      ffmpegPath: options.ffmpegPath,
+    });
+
+    const warnings = prepared.flatMap((item) => item.validation.warnings || []);
+
+    try {
+      const uploadedResult = await media.uploadMany(prepared, { onProgress: options.onProgress });
+      if (uploadedResult.failed) {
+        const error = uploadedResult.failed.error;
+        if (error && uploadedResult.uploaded.length > 0) error.partialUploads = uploadedResult.uploaded;
+        throw error;
+      }
+      const uploaded = uploadedResult.uploaded;
+      if (uploaded.length === 0) {
+        throw new UploadError('sendMedia: no attachment was uploaded', { phase: 'confirm' });
+      }
+
+      const extra = {
+        action_type:    'ma-type:user-generated-message',
+        thread_fbid:    threadID,
+        body:           caption,
+        has_attachment: 'true',
+        message_id:     generateOfflineThreadingID(),
+        client:         'mercury',
+        timestamp:      String(Date.now()),
+      };
+
+      const counters = { image: 0, video: 0, audio: 0, file: 0 };
+      for (const attachment of uploaded) {
+        const type = attachment.attachmentType;
+        const index = counters[type] ?? counters.file;
+        counters[type] = index + 1;
+        const field = type === 'image' ? 'image_ids'
+          : type === 'video' ? 'video_ids'
+            : type === 'audio' ? 'audio_ids'
+              : 'file_ids';
+        extra[`${field}[${index}]`] = attachment.attachmentID;
+      }
+
+      const body = buildFormBody(session, extra);
+      const res = await httpClient.post(MESSENGER_SEND, body, { headers: JSON_HEADERS });
+
+      const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+      const match = text.match(/"message_id"\s*:\s*"([^"]+)"/);
+      const messageID = match ? match[1] : null;
+
+      if (!messageID) {
+        const reason = res.status >= 400
+          ? `Facebook rejected the message (HTTP ${res.status})`
+          : 'Facebook accepted the upload but returned no message ID';
+        throw new UploadError(`sendMedia: ${reason}`, { statusCode: res.status, phase: 'confirm' });
+      }
+
+      logger.debug(`sendMedia: ${uploaded.length} attachment(s) sent. Message ID: ${messageID}`);
+      return { messageID, attachments: uploaded, warnings };
+    } finally {
+      await Promise.all(prepared.map((item) => item.cleanup().catch(() => {})));
+    }
+  }
+
+  /**
+   * Sends a sticker by its Facebook sticker ID. Stickers are sent by ID — there
+   * is no file upload involved, so nothing is validated beyond the argument.
+   *
+   * @param {string} threadID
+   * @param {string|number} stickerID
+   * @returns {Promise<{ messageID: string|null }>}
+   */
+  async function sendSticker(threadID, stickerID) {
+    if (typeof threadID !== 'string' || threadID.trim() === '') {
+      throw new MediaValidationError('sendSticker: threadID must be a non-empty string', { field: 'threadID', reason: 'MEDIA_INVALID_ARGUMENT' });
+    }
+    const id = String(stickerID ?? '').trim();
+    if (!/^\d{6,}$/.test(id)) {
+      throw new MediaValidationError('sendSticker: stickerID must be a numeric Facebook sticker ID', { field: 'stickerID', reason: 'MEDIA_INVALID_ARGUMENT' });
+    }
+
+    const body = buildFormBody(session, {
+      action_type:    'ma-type:user-generated-message',
+      thread_fbid:    threadID,
+      sticker_id:     id,
+      has_attachment: 'true',
+      message_id:     generateOfflineThreadingID(),
+      client:         'mercury',
+      timestamp:      String(Date.now()),
+    });
+
+    const res = await httpClient.post(MESSENGER_SEND, body, { headers: JSON_HEADERS });
+    const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+    const match = text.match(/"message_id"\s*:\s*"([^"]+)"/);
+    if (!match && res.status >= 400) {
+      throw new UploadError(`sendSticker: Facebook rejected the message (HTTP ${res.status})`, { statusCode: res.status, phase: 'request' });
+    }
+    return { messageID: match ? match[1] : null };
+  }
+
+  /**
    * @typedef {object} MessengerAPI
    * @property {function} sendMessage
    * @property {function} replyMessage
@@ -2109,8 +2323,15 @@ function createAPI(session, httpClient, logger) {
    * @property {function} fetchUnreadConversations
    * @property {function} fetchRecentConversations
    * @property {function} searchThreads
+   * @property {function} uploadMedia
+   * @property {function} sendMedia
+   * @property {function} sendSticker
+   * @property {object}   media   Universal media pipeline (detect/validate/prepare/upload/convert/capabilities)
+   * @property {object}   groups  Groups administration API
+   * @property {object}   pages   Pages capability object (page management is not supported)
+   * @property {object}   stories Stories capability object (story publishing is not supported)
    */
-  return {
+  const api = {
     fetchSyncSequenceId,
     sendMessage,
     replyMessage,
@@ -2156,7 +2377,40 @@ function createAPI(session, httpClient, logger) {
     fetchUnreadConversations,
     fetchRecentConversations,
     searchThreads,
+    uploadMedia,
+    sendMedia,
+    sendSticker,
+    groups,
+    pages,
+    stories,
   };
+
+  // `media` is a lazily-built pipeline, so it is attached as a non-enumerable
+  // getter: spreading or wrapping the API (see plugins.wrapAPI) must not force
+  // the pipeline — and its temp directory — into existence. src/index.js
+  // re-exposes it as an enumerable getter on the client.
+  Object.defineProperty(api, 'media', {
+    get: getMedia,
+    enumerable: false,
+    configurable: true,
+  });
+
+  /**
+   * Releases the media pipeline's temporary files if (and only if) it was ever
+   * used. Safe to call at shutdown; it never creates the pipeline.
+   *
+   * @returns {Promise<void>}
+   */
+  Object.defineProperty(api, 'disposeMedia', {
+    value: async () => {
+      if (!mediaPipeline) return;
+      await mediaPipeline.cleanup();
+    },
+    enumerable: false,
+    configurable: true,
+  });
+
+  return api;
 }
 
 module.exports = { createAPI };

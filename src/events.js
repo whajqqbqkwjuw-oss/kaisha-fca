@@ -2,7 +2,7 @@
 
 /**
  * @module events
- * @description Typed event emitter for Kaisha's internal and public event bus.
+ * @description Typed event emitter for Kaisha FCA's internal and public event bus.
  *
  * Design choices:
  * - Uses `Set` for O(1) add / delete of listeners.
@@ -174,7 +174,7 @@ class KaishaEventEmitter {
   _assert(event) {
     if (!VALID_EVENTS.has(event)) {
       throw new TypeError(
-        `Unknown Kaisha event: "${event}". ` +
+        `Unknown Kaisha FCA event: "${event}". ` +
         `Valid events: ${[...VALID_EVENTS].sort().join(', ')}`
       );
     }

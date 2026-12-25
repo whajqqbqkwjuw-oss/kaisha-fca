@@ -2,7 +2,7 @@
 
 /**
  * @module config
- * @description Centralised configuration loader and validator for Kaisha.
+ * @description Centralised configuration loader and validator for Kaisha FCA.
  *
  * `loadConfig` merges user overrides with defaults, validates types and
  * ranges, and returns a fully resolved, immutable configuration object.

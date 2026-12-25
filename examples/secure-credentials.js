@@ -19,7 +19,7 @@
  */
 
 const path   = require('path');
-const kaisha = require('../src/index');
+const kaishaFca = require('../src/index');
 const { createCredentialVault } = require('../src/secure');
 
 const VAULT_FILE = path.resolve(__dirname, '../credentials.enc');
@@ -64,7 +64,7 @@ async function main() {
 
   console.log(`Loaded credentials for: ${email}`);
 
-  const client = await kaisha.login(
+  const client = await kaishaFca.login(
     { type: 'email', email, password },
     { logLevel: 'info' }
   );

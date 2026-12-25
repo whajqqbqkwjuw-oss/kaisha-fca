@@ -1,10 +1,28 @@
 'use strict';
 
+/**
+ * Kaisha FCA — health-check entry point.
+ *
+ * Created and maintained by Aldwin Padronia.
+ * Facebook: https://www.facebook.com/share/1BPKkB55RK/
+ * GitHub:   https://github.com/whajqqbqkwjuw-oss/kaisha-fca
+ *
+ * This server exposes the endpoints Render (and any other host) uses for
+ * liveness/readiness checks. It does not log in to Facebook and does not open
+ * an MQTT connection.
+ */
+
 const http = require('node:http');
+
+const PACKAGE = require('./package.json');
 
 const HOST = '0.0.0.0';
 const DEFAULT_PORT = 3000;
-const SERVICE_NAME = 'kaisha-fca';
+const SERVICE_NAME = PACKAGE.name;
+const PROJECT_NAME = 'Kaisha FCA';
+const AUTHOR_NAME = 'Aldwin Padronia';
+const AUTHOR_FACEBOOK = 'https://www.facebook.com/share/1BPKkB55RK/';
+const PROJECT_GITHUB = 'https://github.com/whajqqbqkwjuw-oss/kaisha-fca';
 
 function resolvePort(value) {
   if (value === undefined || value === '') return DEFAULT_PORT;
@@ -50,7 +68,8 @@ function createHealthServer() {
       sendJson(response, 200, {
         status: 'ok',
         service: SERVICE_NAME,
-        version: require('./package.json').version,
+        project: PROJECT_NAME,
+        version: PACKAGE.version,
         uptimeSeconds: Math.floor(process.uptime()),
         timestamp: new Date().toISOString(),
       }, headOnly);
@@ -61,31 +80,50 @@ function createHealthServer() {
   });
 }
 
+function bannerLines() {
+  return [
+    '',
+    `  ${PROJECT_NAME} v${PACKAGE.version} — Facebook Messenger library for Node.js`,
+    `  Created and maintained by ${AUTHOR_NAME}`,
+    `  Facebook: ${AUTHOR_FACEBOOK}`,
+    `  GitHub:   ${PROJECT_GITHUB}`,
+    '',
+  ];
+}
+
+function printBanner(stream = process.stdout) {
+  stream.write(`${bannerLines().join('\n')}\n`);
+}
+
 function start() {
   const port = resolvePort(process.env.PORT);
   const server = createHealthServer();
+
+  printBanner();
 
   server.requestTimeout = 10_000;
   server.headersTimeout = 5_000;
   server.keepAliveTimeout = 5_000;
 
   server.on('error', (error) => {
-    process.stderr.write(`[kaisha-fca] HTTP server error: ${error.message}\n`);
+    process.stderr.write(`[${SERVICE_NAME}] HTTP server error: ${error.message}\n`);
     process.exitCode = 1;
   });
 
   server.listen(port, HOST, () => {
-    process.stdout.write(`[kaisha-fca] Health server listening on ${HOST}:${port}\n`);
+    process.stdout.write(
+      `[${SERVICE_NAME}] Health server listening on ${HOST}:${port} (GET /health)\n`
+    );
   });
 
   let shuttingDown = false;
   const shutdown = (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    process.stdout.write(`[kaisha-fca] Received ${signal}; shutting down\n`);
+    process.stdout.write(`[${SERVICE_NAME}] Received ${signal}; shutting down\n`);
 
     const forceExit = setTimeout(() => {
-      process.stderr.write('[kaisha-fca] Graceful shutdown timed out\n');
+      process.stderr.write(`[${SERVICE_NAME}] Graceful shutdown timed out\n`);
       process.exit(1);
     }, 10_000);
     forceExit.unref();
@@ -93,7 +131,7 @@ function start() {
     server.close((error) => {
       clearTimeout(forceExit);
       if (error) {
-        process.stderr.write(`[kaisha-fca] Shutdown failed: ${error.message}\n`);
+        process.stderr.write(`[${SERVICE_NAME}] Shutdown failed: ${error.message}\n`);
         process.exitCode = 1;
       }
     });
@@ -106,4 +144,4 @@ function start() {
 
 if (require.main === module) start();
 
-module.exports = { createHealthServer, resolvePort, start };
+module.exports = { createHealthServer, resolvePort, start, printBanner, bannerLines };

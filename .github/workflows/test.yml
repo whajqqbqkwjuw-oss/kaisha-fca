@@ -22,13 +22,15 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install dependencies (committed lockfile)
+        run: npm ci --no-audit --no-fund
       - name: Verify package exports
         run: npm run verify
       - name: Check source syntax
         run: npm run lint
       - name: Check E2EE example syntax
         run: node --check examples/e2ee-listener.js
+      - name: Validate Render deployment configuration
+        run: npm run check:deploy
       - name: Run offline unit tests
         run: npm run test:unit

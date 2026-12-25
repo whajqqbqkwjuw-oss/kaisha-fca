@@ -11,11 +11,11 @@
 
 const path    = require('path');
 const fs      = require('fs');
-const kaisha  = require('../src/index');
+const kaishaFca  = require('../src/index');
 
 async function main() {
   const threadID = process.env.THREAD_ID;
-  const message  = process.env.MESSAGE || 'Hello from Kaisha!';
+  const message  = process.env.MESSAGE || 'Hello from Kaisha FCA!';
 
   if (!threadID) {
     console.error('Set the THREAD_ID environment variable before running this example.');
@@ -30,7 +30,7 @@ async function main() {
 
   const appstate = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
 
-  const client = await kaisha.login(
+  const client = await kaishaFca.login(
     { type: 'appstate', appstate },
     { logLevel: 'info' }
   );

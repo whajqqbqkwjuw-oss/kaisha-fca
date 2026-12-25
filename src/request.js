@@ -2,7 +2,7 @@
 
 /**
  * @module request
- * @description Request Manager for Kaisha.
+ * @description Request Manager for Kaisha FCA.
  *
  * Sits between the API layer and `src/http.js`, providing:
  *

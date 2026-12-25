@@ -333,7 +333,7 @@ function createTokenManager(filePath, passphrase) {
  */
 function backupSession(session, filePath, passphrase) {
   if (!session || typeof session.toJSON !== 'function') {
-    throw new SessionError('backupSession: session must be a valid Kaisha Session object');
+    throw new SessionError('backupSession: session must be a valid Kaisha FCA Session object');
   }
   createSecureStorage(filePath, passphrase).save({
     ...session.toJSON(),

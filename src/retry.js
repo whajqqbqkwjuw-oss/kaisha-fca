@@ -2,7 +2,7 @@
 
 /**
  * @module retry
- * @description Retry Manager for Kaisha.
+ * @description Retry Manager for Kaisha FCA.
  *
  * Provides a configurable, policy-driven retry wrapper that any module can
  * use without duplicating exponential-backoff logic.  The existing ad-hoc

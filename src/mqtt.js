@@ -523,7 +523,7 @@ function parseConnack(buffer) {
  * realtime broker, handles MQTT framing, dispatches incoming messages to
  * registered handlers, and manages reconnection.
  *
- * @param {object} session                       - Hydrated Kaisha session.
+ * @param {object} session                       - Hydrated Kaisha FCA session.
  * @param {import('./logger').Logger} logger
  * @param {object}  [opts={}]
  * @param {number}  [opts.maxReconnectAttempts=10]

@@ -2,7 +2,7 @@
 
 /**
  * @module errors
- * @description Typed error hierarchy for Kaisha.
+ * @description Typed error hierarchy for Kaisha FCA.
  *
  * Using specific error classes lets consumers catch individual failure
  * categories without fragile string-matching.
@@ -17,7 +17,7 @@
  */
 
 /**
- * Base class for all Kaisha errors.
+ * Base class for all Kaisha FCA errors.
  */
 class KaishaError extends Error {
   /**
@@ -134,6 +134,202 @@ class ValidationError extends KaishaError {
   }
 }
 
+/**
+ * Base class for media-pipeline failures (detection, validation, conversion,
+ * upload preparation).
+ */
+class MediaError extends KaishaError {
+  /**
+   * @param {string} message
+   * @param {string} [code] - Stable machine-readable code, e.g. 'MEDIA_TOO_LARGE'.
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, code, options) {
+    super(message, options);
+    /** @type {string|undefined} */
+    this.code = code;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), code: this.code };
+  }
+}
+
+/**
+ * Thrown when a file's format is not something the pipeline (or Facebook) can
+ * handle. The error carries the detected format and every supported format so
+ * callers can suggest a conversion path instead of guessing.
+ */
+class UnsupportedFormatError extends MediaError {
+  /**
+   * @param {string}   message
+   * @param {object}   [details={}]
+   * @param {string}   [details.format]     Detected or declared format.
+   * @param {string[]} [details.supported]  Formats that are accepted.
+   * @param {string}   [details.category]
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, 'MEDIA_UNSUPPORTED_FORMAT', options);
+    /** @type {string|undefined} */
+    this.format = details.format;
+    /** @type {string[]} */
+    this.supported = details.supported || [];
+    /** @type {string|undefined} */
+    this.category = details.category;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), format: this.format, category: this.category, supported: this.supported };
+  }
+}
+
+/**
+ * Thrown when a media file exists and is recognised but cannot be sent as-is:
+ * empty, truncated, corrupted, too large, or labelled with the wrong type.
+ */
+class MediaValidationError extends MediaError {
+  /**
+   * @param {string} message
+   * @param {object} [details={}]
+   * @param {string} [details.field]     Offending field ('size', 'signature', 'mime', …).
+   * @param {string} [details.declared]  Declared MIME type.
+   * @param {string} [details.detected]  Detected MIME type.
+   * @param {string} [details.reason]
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, details.reason || 'MEDIA_INVALID', options);
+    /** @type {string|undefined} */
+    this.field = details.field;
+    /** @type {string|undefined} */
+    this.declared = details.declared;
+    /** @type {string|undefined} */
+    this.detected = details.detected;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), field: this.field, declared: this.declared, detected: this.detected };
+  }
+}
+
+/**
+ * Thrown when an upload fails, is rejected by Facebook, or completes without
+ * returning an attachment ID. An upload is never reported as successful
+ * without that ID.
+ */
+class UploadError extends MediaError {
+  /**
+   * @param {string} message
+   * @param {object} [details={}]
+   * @param {number} [details.statusCode]
+   * @param {string} [details.phase]  'spool'|'request'|'parse'|'confirm'
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, 'MEDIA_UPLOAD_FAILED', options);
+    /** @type {number|undefined} */
+    this.statusCode = details.statusCode;
+    /** @type {string|undefined} */
+    this.phase = details.phase;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), statusCode: this.statusCode, phase: this.phase };
+  }
+}
+
+/**
+ * Thrown when Facebook's GraphQL endpoint returns errors, an unparsable body,
+ * or an unexpectedly empty payload. The mutation is *not* assumed to have
+ * happened — callers must treat this as a failure.
+ */
+class GraphQLRequestError extends KaishaError {
+  /**
+   * @param {string} message
+   * @param {object} [details={}]
+   * @param {string} [details.operation]   Friendly operation name, e.g. `CometGroupRootQuery`.
+   * @param {number} [details.statusCode]
+   * @param {Array<object>} [details.errors] Raw GraphQL error objects.
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, options);
+    /** @type {string} */
+    this.code = 'FB_GRAPHQL_ERROR';
+    /** @type {string|undefined} */
+    this.operation = details.operation;
+    /** @type {number|undefined} */
+    this.statusCode = details.statusCode;
+    /** @type {Array<object>|undefined} */
+    this.errors = details.errors;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), operation: this.operation, statusCode: this.statusCode };
+  }
+}
+
+/**
+ * Thrown when an operation is refused because the logged-in account does not
+ * have the required role (for example, a non-admin trying to approve a join
+ * request). Kaisha never retries these as a different actor.
+ */
+class PermissionError extends KaishaError {
+  /**
+   * @param {string} message
+   * @param {object} [details={}]
+   * @param {string} [details.operation]
+   * @param {string} [details.requiredRole]  'admin' | 'moderator' | 'member'
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, options);
+    /** @type {string} */
+    this.code = 'FB_PERMISSION_DENIED';
+    /** @type {string|undefined} */
+    this.operation = details.operation;
+    /** @type {string|undefined} */
+    this.requiredRole = details.requiredRole;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), operation: this.operation, requiredRole: this.requiredRole };
+  }
+}
+
+/**
+ * Thrown by an operation Facebook does not expose a usable web endpoint for.
+ *
+ * This is deliberately a *hard error* rather than a fallback: Kaisha never
+ * silently substitutes a different operation for one it cannot perform.
+ */
+class NotSupportedError extends KaishaError {
+  /**
+   * @param {string} operation
+   * @param {object} [details={}]
+   * @param {string} [details.reason]        Why the operation is unavailable.
+   * @param {string[]} [details.alternatives] Related operations that do work.
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(operation, details = {}, options) {
+    const reason = details.reason ? `: ${details.reason}` : '';
+    super(`${operation} is not supported${reason}`, options);
+    /** @type {string} */
+    this.code = 'FB_NOT_SUPPORTED';
+    /** @type {string} */
+    this.operation = operation;
+    /** @type {string|undefined} */
+    this.reason = details.reason;
+    /** @type {string[]} */
+    this.alternatives = details.alternatives || [];
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), operation: this.operation, alternatives: this.alternatives };
+  }
+}
+
 module.exports = {
   KaishaError,
   AuthenticationError,
@@ -145,4 +341,11 @@ module.exports = {
   ConfigurationError,
   AttachmentError,
   ValidationError,
+  MediaError,
+  UnsupportedFormatError,
+  MediaValidationError,
+  UploadError,
+  GraphQLRequestError,
+  PermissionError,
+  NotSupportedError,
 };

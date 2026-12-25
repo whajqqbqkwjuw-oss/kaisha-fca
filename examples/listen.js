@@ -31,16 +31,16 @@ const healthServer = http.createServer((req, res) => {
     return;
   }
   res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('Kaisha is running');
+  res.end('Kaisha FCA is running');
 });
 
 healthServer.listen(PORT, '0.0.0.0', () => {
   console.log(`Health server listening on port ${PORT}`);
 });
 
-// ── Kaisha ───────────────────────────────────────────────────────────────────
+// ── Kaisha FCA ───────────────────────────────────────────────────────────────────
 
-const kaisha = require('../src/index');
+const kaishaFca = require('../src/index');
 
 async function main() {
   const appstatePath = path.resolve(__dirname, '../appstate.json');
@@ -59,7 +59,7 @@ async function main() {
 
   console.log(`Loaded ${appstate.length} appstate cookies.`);
 
-  const client = await kaisha.login(
+  const client = await kaishaFca.login(
     { type: 'appstate', appstate },
     { logLevel: 'debug' }
   );
@@ -69,7 +69,7 @@ async function main() {
   // ── Events ─────────────────────────────────────────────────────────────────
 
   client.events.on('ready', () => {
-    console.log('Kaisha is connected and listening for messages.');
+    console.log('Kaisha FCA is connected and listening for messages.');
   });
 
   // ── Incoming message display ────────────────────────────────────────────────

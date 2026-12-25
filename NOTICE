@@ -1,0 +1,49 @@
+Kaisha FCA
+==========
+
+Project:  Kaisha FCA
+Author:   Aldwin Padronia
+Facebook: https://www.facebook.com/share/1BPKkB55RK/
+GitHub:   https://github.com/whajqqbqkwjuw-oss/kaisha-fca
+License:  MIT (see LICENSE)
+
+Copyright (c) 2026 Aldwin Padronia — original Kaisha FCA design, architecture,
+implementation and documentation.
+
+
+THIRD-PARTY COMPONENTS
+----------------------
+
+Kaisha FCA includes and depends on code written by other developers. Those
+components remain the property of their authors and stay under their own
+licences. The Kaisha FCA rebranding does not claim authorship of them.
+
+1. Messenger end-to-end encryption implementation — src/e2ee/
+   Origin:  fbapi-unofficial, https://github.com/bhhoang/fbapi-unofficial
+   Commit:  a95fe05b201a4f33cc7a7a35efb34381fb76b947
+   Licence: MIT — full text preserved in src/e2ee/LICENSE-MIT
+            ("Copyright (c) 2015 Avery, Benjamin, David, Maude")
+   Details: src/e2ee/NOTICE.md
+   Changes: adapted to Kaisha FCA's HTTP, cookie, logging and WebSocket
+            transport interfaces. One-to-one encrypted messages are supported;
+            group sender-key handling is not included.
+
+2. axios — https://github.com/axios/axios
+   Licence: MIT
+   Use:     runtime dependency (HTTP client), listed in package.json.
+
+3. ws — https://github.com/websockets/ws
+   Licence: MIT
+   Use:     runtime dependency (WebSocket transport), listed in package.json.
+
+The MIT licence texts of the runtime dependencies are distributed by npm inside
+node_modules/<package>/LICENSE when the dependencies are installed.
+
+
+NOTES
+-----
+
+* Files under src/e2ee/ keep their upstream notices unchanged.
+* The top-level LICENSE applies to Kaisha FCA code authored by Aldwin Padronia.
+* If you redistribute Kaisha FCA, keep this NOTICE, LICENSE and
+  src/e2ee/LICENSE-MIT / src/e2ee/NOTICE.md files with it.

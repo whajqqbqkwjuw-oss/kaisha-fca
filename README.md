@@ -1,17 +1,22 @@
-# Kaisha
+# Kaisha FCA
 
 [![Node.js](https://img.shields.io/badge/node-26.7.0-brightgreen)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-1.2.0-orange)](CHANGELOG.md)
+[![GitHub](https://img.shields.io/badge/GitHub-kaisha--fca-181717?logo=github)](https://github.com/whajqqbqkwjuw-oss/kaisha-fca)
 
-**Kaisha** is a production-ready Facebook Messenger library for Node.js 26.x (baseline 26.7.0).
+**Kaisha FCA** is a production-ready Facebook Messenger library for Node.js 26.x (baseline 26.7.0).
 
 Built for developers who need a reliable, fully typed, and extensible foundation
-for Messenger bots and automation tools, Kaisha provides real-time event
+for Messenger bots and automation tools, Kaisha FCA provides real-time event
 streaming over MQTT/WebSocket, a composable plugin and middleware system,
 AES-256-GCM encrypted session storage, one-to-one Messenger end-to-end encrypted message support, connection health monitoring with
 automatic recovery, and a suite of dedicated managers for caching, retrying,
 and dispatching HTTP requests — all with zero unnecessary dependencies.
+
+**Created and maintained by [Aldwin Padronia](https://www.facebook.com/share/1BPKkB55RK/).**
+Facebook: [facebook.com/share/1BPKkB55RK](https://www.facebook.com/share/1BPKkB55RK/) ·
+GitHub: [whajqqbqkwjuw-oss/kaisha-fca](https://github.com/whajqqbqkwjuw-oss/kaisha-fca)
 
 ---
 
@@ -28,7 +33,9 @@ and dispatching HTTP requests — all with zero unnecessary dependencies.
 - [Conversation Management](#conversation-management)
 - [Group Management](#group-management)
 - [Message History & Search](#message-history--search)
+- [Groups Administration](#groups-administration-facebookcom-groups)
 - [Media](#media)
+- [Pages & Stories](#pages--stories)
 - [Cache Manager](#cache-manager)
 - [Retry Manager](#retry-manager)
 - [Request Manager](#request-manager)
@@ -40,6 +47,8 @@ and dispatching HTTP requests — all with zero unnecessary dependencies.
 - [Logger](#logger)
 - [Configuration](#configuration)
 - [TypeScript](#typescript)
+- [Deployment on Render](#deployment-on-render)
+- [Environment Variables](#environment-variables)
 - [API Reference](#api-reference)
 - [Examples](#examples)
 - [Repository Structure](#repository-structure)
@@ -55,7 +64,7 @@ and dispatching HTTP requests — all with zero unnecessary dependencies.
 - **Node.js ≥ 26.7.0 and < 27.0.0** (`package.json` → `engines.node`)
 - npm ≥ 10
 
-`26.7.0` is the KaishaBotV3 baseline and the version CI pins; the newest `26.x`
+`26.7.0` is the Kaisha FCA baseline and the version CI pins; the newest `26.x`
 release is tested alongside it, so the declared range is exercised rather than
 assumed. Installs on another major version are refused by npm's engine check
 instead of failing later in a crypto or WebSocket code path.
@@ -66,7 +75,7 @@ instead of failing later in a crypto or WebSocket code path.
 
 ```bash
 git clone https://github.com/whajqqbqkwjuw-oss/kaisha-fca.git
-cd kaisha
+cd kaisha-fca
 npm install
 ```
 
@@ -113,11 +122,17 @@ CI secret. Never commit AppState, cookies, passwords, or session files.
 The live test only attempts login and connection; it does not send messages.
 If the environment variable is not set, the integration test is skipped.
 
-Check JavaScript syntax across all source files:
+Check JavaScript syntax across all source files, confirm the package entry
+point loads, and validate the Render deployment configuration:
 
 ```bash
-npm run lint
+npm run lint          # node --check over src/, scripts/ and examples/
+npm run verify        # loads the package and prints the public exports
+npm run check:deploy  # render.yaml + live GET /health assertion
 ```
+
+`npm test` covers the health-check server too (`test/server.test.js`), so a
+broken `/health` endpoint fails the suite before it reaches Render.
 
 ---
 
@@ -216,9 +231,29 @@ process.on('SIGINT', () => { client.disconnect(); process.exit(0); });
 - Fetch message history (paginated, newest-first)
 - Search messages within a thread
 
+### Groups Administration (facebook.com groups)
+- Group info, rules, permissions and member search
+- Group feed with pagination and sorting
+- Publish, edit, delete, pin and unpin posts
+- Comments and replies, reactions, reaction lists
+- Approve / decline join requests, invite, remove, block
+- Update group name and description
+- Permission checks before privileged actions; typed `NotSupportedError` for operations the web surface lacks
+
 ### Media
 - Download attachments to disk or into memory (Buffer)
 - Fetch shared media (images, videos, files, audio)
+- **Universal media pipeline** — 43 formats detected from file signatures (not extensions)
+- Images, video, audio, documents, archives: size, MIME, truncation and corruption checks
+- Local paths, Buffers, streams and remote URLs, with streaming uploads and progress
+- Bounded retries, confirmed attachment IDs, automatic temp-file cleanup
+- Opt-in conversion (ffmpeg / ImageMagick) only when explicitly requested
+- Honest capability report: `client.media.capabilities()` lists inline vs unverified formats
+
+### Pages & Stories
+- Not reachable through the facebook.com web surface this library drives
+- `client.pages.availability()` / `client.stories.availability()` explain the gap and the supported route
+- See [docs/facebook-capabilities.md](docs/facebook-capabilities.md)
 
 ### Managers
 - **Cache Manager** — in-process, TTL-aware, LRU-bounded cache
@@ -434,7 +469,7 @@ ThreadUpdateEvent    { type, updateType, threadID, actorID, timestamp, data }
 
 ## End-to-End Encrypted Messages
 
-Kaisha initializes the Messenger E2EE client automatically after the MQTT
+Kaisha FCA initializes the Messenger E2EE client automatically after the MQTT
 Sync Queue is ready. Incoming one-to-one encrypted text messages are decrypted
 and emitted through the same `message` event used by ordinary conversations,
 with `isE2EE: true`.
@@ -537,7 +572,7 @@ it (see the limitations below).
 
 ### File permissions and session safety
 
-Every file Kaisha writes that carries credentials is owner-only (`0600`):
+Every file Kaisha FCA writes that carries credentials is owner-only (`0600`):
 
 * `session.json` / any `session.save()` target holds live cookies in plain text.
 * Secure storage, credential vaults and `backupSession()` files hold encrypted
@@ -557,7 +592,7 @@ directory is excluded from Git.
 * Saves are atomic (temporary file + rename), so a crash cannot leave a
   truncated store behind.
 * A store that exists but cannot be parsed, or whose identity public key does
-  not match its private key, raises `E2EE_DEVICE_STORE_INVALID`. Kaisha never
+  not match its private key, raises `E2EE_DEVICE_STORE_INVALID`. Kaisha FCA never
   regenerates or deletes an existing identity automatically: restore the file
   from a backup instead.
 * `KAISHA_E2EE_DEVICE_PATH` points the store elsewhere (for example a Render
@@ -566,7 +601,7 @@ directory is excluded from Git.
 ### Recovering from a missing signed prekey
 
 `No signed prekey <id> for <sender>` means a peer encrypted to a signed prekey
-this device no longer holds. Kaisha logs safe diagnostics (requested ID,
+this device no longer holds. Kaisha FCA logs safe diagnostics (requested ID,
 locally available IDs, current ID, server-acknowledged ID, whether a session
 exists) and asks the sender to re-publish its keys through a retry receipt; the
 sender then opens a fresh session. A private key that was never persisted cannot
@@ -634,7 +669,7 @@ For a live listener check using a local `appstate.json` file, run:
 node examples/e2ee-listener.js
 ```
 
-Send `kaisha e2ee test` from another account in a one-to-one encrypted
+Send `kaisha-fca e2ee test` from another account in a one-to-one encrypted
 conversation. The example reports authentication, MQTT, E2EE readiness
 (including prekey synchronization) and only prints a message after it decrypted,
 so it distinguishes "MQTT connected" from "encrypted messages work". It never
@@ -697,6 +732,33 @@ await client.api.demoteAdmin('<threadID>', '<uid>');
 await client.api.leaveGroup('<threadID>');
 ```
 
+### Facebook Group administration
+
+`client.api.*` above manages **Messenger group chats**. For real
+facebook.com **Groups** (posts, comments, join requests), use `client.groups`:
+
+```js
+const info = await client.groups.info('<groupID>');
+// { name, description, privacy, memberCount, isAdmin, isMember, … }
+
+const { posts, pageInfo } = await client.groups.posts('<groupID>', { limit: 10 });
+
+const created = await client.groups.createPost('<groupID>', 'Hello group');
+// { postID, confirmed } — postID is null when Facebook echoes no ID
+
+await client.groups.comment(created.postID, 'First!');
+await client.groups.react(created.postID, 'LOVE');
+
+// Privileged operations verify the admin role first (PermissionError otherwise)
+await client.groups.approveJoinRequest('<groupID>', '<userID>');
+await client.groups.removeMember('<groupID>', '<userID>', { deletePosts: true });
+
+// Operations Facebook's web surface does not expose fail loudly, with a reason
+client.groups.unsupported('lockComments'); // throws NotSupportedError
+```
+
+Full reference: [docs/groups.md](docs/groups.md).
+
 ---
 
 ## Message History & Search
@@ -741,6 +803,53 @@ const media = await client.api.fetchSharedMedia('<threadID>', {
 // { items: NormalisedAttachment[], total: number, hasMore: boolean }
 ```
 
+### Universal media pipeline
+
+`client.api.sendMedia` validates every file from its **bytes** (not its
+extension), uploads it as a stream, and only resolves once Facebook confirms the
+message:
+
+```js
+const { messageID, attachments, warnings } = await client.api.sendMedia(
+  '<threadID>',
+  ['./photo.heic', 'https://example.com/clip.mp4', { buffer: pngBytes, filename: 'chart.png' }],
+  { caption: 'Trip photos', onProgress: ({ percent }) => console.log(`${percent}%`) },
+);
+
+// Validate or inspect without sending
+const report = await client.media.validate('./video.mkv');
+// { format: 'mkv', category: 'video', complete: true, video: { width, height, durationMs } }
+
+// What this build supports (43 formats, limits, converters, rendering support)
+const caps = client.media.capabilities();
+
+// Opt-in conversion only — nothing is converted automatically
+await client.api.sendMedia('<threadID>', './scan.tiff', { convert: 'jpeg' });
+```
+
+Full reference: [docs/media.md](docs/media.md).
+
+---
+
+## Pages & Stories
+
+Facebook Page management and Stories publishing are **not reachable** through
+the facebook.com web endpoints this library drives: they need page-scoped
+tokens, actor switching and persisted query IDs that are not verifiable here.
+Kaisha reports that honestly instead of shipping methods that always fail:
+
+```js
+client.pages.availability();
+// { supported: false, reason: '…', operations: [...], graphAPI: 'Use the Facebook Graph API…' }
+
+client.pages.unsupported('publishPagePost');   // throws NotSupportedError with the reason
+client.stories.availability();                 // same pattern for stories
+```
+
+Page management itself is supported by the official **Facebook Graph API** with
+a Page access token. The mapping for every requested page operation is in
+[docs/facebook-capabilities.md](docs/facebook-capabilities.md).
+
 ---
 
 ## Cache Manager
@@ -749,7 +858,7 @@ A standalone, TTL-aware, LRU-bounded in-memory cache.
 
 ```js
 const { createCacheManager } = require('./src');
-// or: require('kaisha/cache')
+// or: require('kaisha-fca/cache')
 
 const cache = createCacheManager({
   defaultTtlMs:    60_000,   // 1-minute default TTL
@@ -804,7 +913,7 @@ Configurable exponential-backoff retry wrapper, independent of any transport.
 
 ```js
 const { createRetryManager } = require('./src');
-// or: require('kaisha/retry')
+// or: require('kaisha-fca/retry')
 
 const retry = createRetryManager({
   maxAttempts: 5,
@@ -911,7 +1020,7 @@ const {
   backupSession,
   restoreSession,
 } = require('./src');
-// or: require('kaisha/secure')
+// or: require('kaisha-fca/secure')
 
 // Encrypted file store — any JSON-serialisable value
 const store = createSecureStorage('./data.enc', 'passphrase');
@@ -999,7 +1108,7 @@ Health status thresholds:
 
 ## Error Handling
 
-Kaisha throws typed errors so consumers can catch specific failure categories.
+Kaisha FCA throws typed errors so consumers can catch specific failure categories.
 
 ```js
 const {
@@ -1115,7 +1224,7 @@ client.addMiddleware(async (ctx, next) => {
 
 ```js
 const { createLogger } = require('./src');
-// or: require('kaisha/logger')
+// or: require('kaisha-fca/logger')
 
 const logger = createLogger({ namespace: 'MyBot', level: 'debug' });
 
@@ -1175,7 +1284,7 @@ const client = await login(credentials, {
 
 ## TypeScript
 
-Kaisha ships `types/index.d.ts` with complete declarations for every public
+Kaisha FCA ships `types/index.d.ts` with complete declarations for every public
 API.  The generic `KaishaEventPayloadMap` enables compile-time payload
 inference on `events.on()`.
 
@@ -1198,14 +1307,117 @@ client.events.on('participant:join', (event) => {
 Sub-path imports resolve to the same declaration file:
 
 ```ts
-import { createCacheManager }   from 'kaisha/cache';
-import { createRetryManager }   from 'kaisha/retry';
-import { createRequestManager } from 'kaisha/request';
-import { createSecureStorage }  from 'kaisha/secure';
-import { createLogger }         from 'kaisha/logger';
-import { loadFromAppState }     from 'kaisha/session';
-import { createHealthMonitor }  from 'kaisha/health';
+import { createCacheManager }   from 'kaisha-fca/cache';
+import { createRetryManager }   from 'kaisha-fca/retry';
+import { createRequestManager } from 'kaisha-fca/request';
+import { createSecureStorage }  from 'kaisha-fca/secure';
+import { createLogger }         from 'kaisha-fca/logger';
+import { loadFromAppState }     from 'kaisha-fca/session';
+import { createHealthMonitor }  from 'kaisha-fca/health';
 ```
+
+---
+
+## Deployment on Render
+
+Kaisha FCA ships a Render Blueprint at [`render.yaml`](render.yaml) that deploys
+the real project files in this repository. The service is a small HTTP
+health-check server (`server.js`) — it proves the deployment is live; the
+Messenger client itself is started by your own bot process via `login(...)` and
+`client.listen()` (see [Quick Start](#quick-start)).
+
+### What the Blueprint declares
+
+| Setting | Value |
+| --- | --- |
+| Service name | `kaisha-fca` |
+| Runtime | Node (`NODE_VERSION` = `26.15.1`, inside `engines.node` `>=26.7.0 <27.0.0`) |
+| Build command | `npm ci --no-audit --no-fund` |
+| Start command | `npm start` → `node server.js` |
+| Health check path | `/health` (returns `{"status":"ok", …}`) |
+| Branch | `main` |
+| Plan / region | `free` / `oregon` (edit to match your account) |
+| `NODE_ENV` | `production` |
+| `KAISHA_E2EE_LOG_LEVEL` | `info` |
+
+The server binds `0.0.0.0` and reads `PORT`, both required by Render. It answers
+`GET`/`HEAD` on `/` and `/health`, rejects other methods with `405`, and shuts
+down cleanly on `SIGTERM`.
+
+### Step-by-step deployment
+
+1. **Push the repository** (this project) to GitHub:
+   <https://github.com/whajqqbqkwjuw-oss/kaisha-fca>
+2. Open the [Render Dashboard](https://dashboard.render.com) → **New** → **Blueprint**.
+3. Select the `whajqqbqkwjuw-oss/kaisha-fca` repository and branch `main`.
+   Render reads `render.yaml` from the repository root — do not point it at a
+   subdirectory.
+4. Apply the Blueprint and wait for the first deploy to finish.
+5. Confirm the deployment is healthy:
+   ```bash
+   curl -s https://kaisha-fca.onrender.com/health
+   # {"status":"ok","service":"kaisha-fca","project":"Kaisha FCA","version":"1.2.0", ...}
+   ```
+6. Open the service **Logs** and check the startup banner:
+   ```
+     Kaisha FCA v1.2.0 — Facebook Messenger library for Node.js
+     Created and maintained by Aldwin Padronia
+     Facebook: https://www.facebook.com/share/1BPKkB55RK/
+     GitHub:   https://github.com/whajqqbqkwjuw-oss/kaisha-fca
+   [kaisha-fca] Health server listening on 0.0.0.0:10000 (GET /health)
+   ```
+7. Add any secrets you need (for example `KAISHA_APPSTATE_JSON` for a bot
+   process) under **Environment** in the Render Dashboard. Never commit them.
+
+### Verify the deployment configuration locally
+
+```bash
+npm run check:deploy
+```
+
+This validates `render.yaml`, checks that its build and start commands match
+`package.json` and files that exist, then boots `server.js` on an ephemeral port
+and asserts that `GET /health` returns `200` with `status: "ok"`.
+
+### Runtime notes
+
+- **Default Node version on Render** is currently `26.15.1`; the Blueprint pins
+  it explicitly. Any `26.x` release satisfies `engines.node`, so bumping the pin
+  is safe within that major version.
+- **Persistent E2EE identity.** On the free plan the container filesystem is
+  ephemeral, so `.kaisha/e2ee_device.json` is recreated on every deploy and the
+  device identity changes. To keep one identity, use a paid plan with a
+  persistent disk mounted at `/var/data` and set
+  `KAISHA_E2EE_DEVICE_PATH=/var/data/kaisha/e2ee_device.json`. The commented
+  block at the bottom of `render.yaml` shows the exact configuration.
+- **Free-plan spin-down.** Render sleeps an idle free service and the next
+  request takes about a minute. A `GET /health` wakes it; health checks pass
+  again once the process is up.
+- **Node version range.** If your Render account does not expose a `26.x`
+  runtime, select the newest available Node `26.x`; the declared engine range
+  `>=26.7.0 <27.0.0` is what the code is tested against (CI pins `26.7.0`).
+
+---
+
+## Environment Variables
+
+Kaisha FCA reads only the variables below. None are required to import the
+library; the bot process supplies credentials through `login()` or through the
+`KAISHA_APPSTATE_JSON` test variable. Copy [`.env.example`](.env.example) to
+`.env` if you keep them in a file, and keep `.env` out of Git.
+
+| Variable | Used by | Default | Purpose |
+| --- | --- | --- | --- |
+| `PORT` | `server.js` | `3000` | HTTP port for the health server. Render sets this automatically. |
+| `NODE_ENV` | deploy | — | Set to `production` on Render. |
+| `NODE_VERSION` | Render | Blueprint pins `26.15.1` | Node runtime selection on Render. |
+| `KAISHA_E2EE_DEVICE_PATH` | `src/config.js` | `./.kaisha/e2ee_device.json` | Location of the E2EE device store. Point it at a persistent disk in production. |
+| `KAISHA_E2EE_LOG_LEVEL` | `src/e2ee/log.js` | `warn` | Log level for the E2EE subsystem (`debug`/`info`/`warn`/`error`/`silent`). |
+| `KAISHA_APPSTATE_JSON` | `test/integration.test.js` | — | AppState JSON array for the optional live integration test. Secret — never commit. |
+
+`KAISHA_` is the environment-variable prefix used throughout the project. It is
+unrelated to any third-party project and is kept stable so existing deployments
+do not break.
 
 ---
 
@@ -1350,6 +1562,8 @@ import { createHealthMonitor }  from 'kaisha/health';
 
 ## Examples
 
+Every runnable example is indexed in [examples/README.md](examples/README.md).
+
 ```bash
 # Authentication
 EMAIL=you@example.com PASSWORD=secret node examples/login.js
@@ -1432,7 +1646,7 @@ THREAD_ID=123 node examples/middleware.js
 ## Repository Structure
 
 ```
-kaisha/
+kaisha-fca/
 ├── src/
 │   ├── index.js      # Entry point — login(), all exports
 │   ├── config.js     # Configuration loader and validator
@@ -1441,7 +1655,12 @@ kaisha/
 │   ├── retry.js      # Retry Manager — exponential-backoff retry
 │   ├── request.js    # Request Manager — Facebook API façade
 │   ├── login.js      # Authentication flows (email + appstate)
-│   ├── api.js        # All MessengerAPI methods
+│   ├── api.js        # All MessengerAPI methods (Messenger + media + groups)
+│   ├── graphql.js    # Relay GraphQL client and verified operation table
+│   ├── groups.js     # Facebook Groups administration
+│   ├── pages.js      # Pages capability report (unsupported, with reasons)
+│   ├── stories.js    # Stories capability report (unsupported, with reasons)
+│   ├── media/        # Universal media pipeline (detect, validate, upload, convert)
 │   ├── secure.js     # AES-256-GCM security utilities
 │   ├── health.js     # Connection health monitor
 │   ├── upload.js     # Multipart file upload pipeline
@@ -1456,13 +1675,26 @@ kaisha/
 │   └── utils.js      # Pure shared utility functions
 ├── types/
 │   └── index.d.ts    # Complete TypeScript declarations
-├── examples/         # 45+ runnable examples — one per feature
+├── examples/         # 50+ runnable examples — one per feature
+│   └── README.md     # Index of every example
+├── docs/
+│   ├── branding-audit.md      # Identity/branding audit report
+│   ├── media.md               # Universal media pipeline reference
+│   ├── groups.md              # Groups administration reference
+│   └── facebook-capabilities.md # Supported vs unsupported Facebook features
+├── test/             # Offline test suite (node:test)
+├── scripts/          # Test runner, syntax checker, deploy check
 ├── .editorconfig     # Editor formatting rules
 ├── .gitignore
 ├── .npmignore
+├── .env.example      # Documented environment variables (no secrets)
 ├── jsconfig.json     # VS Code IntelliSense configuration
-├── package.json
-├── LICENSE
+├── package.json      # name: kaisha-fca, author and repository metadata
+├── package-lock.json # Locked dependency tree used by `npm ci` on Render
+├── render.yaml       # Render Blueprint — kaisha-fca web service
+├── server.js         # Health-check server and CLI startup banner
+├── LICENSE           # MIT — Kaisha FCA (Aldwin Padronia)
+├── NOTICE            # Third-party attribution
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── SECURITY.md
@@ -1484,22 +1716,47 @@ security-related matters.
 
 ## Author
 
-**Aldwin Padronia**
+**Kaisha FCA**<br>
+Created and maintained by **Aldwin Padronia**<br>
+Facebook: [https://www.facebook.com/share/1BPKkB55RK/](https://www.facebook.com/share/1BPKkB55RK/)<br>
+GitHub: [https://github.com/whajqqbqkwjuw-oss/kaisha-fca](https://github.com/whajqqbqkwjuw-oss/kaisha-fca)
 
-- GitHub: [https://github.com/whajqqbqkwjuw-oss](https://github.com/whajqqbqkwjuw-oss)
-- Facebook: [https://www.facebook.com/Katagaki.n](https://www.facebook.com/Katagaki.n)
-- Instagram: [https://www.instagram.com/kaiz3n_nnn](https://www.instagram.com/kaiz3n_nnn)
+| Field | Value |
+| --- | --- |
+| Project | Kaisha FCA |
+| Author | Aldwin Padronia |
+| Facebook | [facebook.com/share/1BPKkB55RK](https://www.facebook.com/share/1BPKkB55RK/) |
+| Repository | [github.com/whajqqbqkwjuw-oss/kaisha-fca](https://github.com/whajqqbqkwjuw-oss/kaisha-fca) |
+| Issues | [github.com/whajqqbqkwjuw-oss/kaisha-fca/issues](https://github.com/whajqqbqkwjuw-oss/kaisha-fca/issues) |
+
+The same identity is printed in the CLI startup banner (`npm start`) and
+recorded in `package.json` (`name`, `author`, `homepage`, `repository`, `bugs`).
 
 ---
 
 ## Credits
 
-Kaisha was created and is actively maintained by **Aldwin Padronia**.
-All original design, architecture, implementation, and documentation are
-the work of the author.
+Kaisha FCA was created and is actively maintained by **Aldwin Padronia**.
+All original design, architecture, implementation, and documentation of
+Kaisha FCA are the work of the author.
+
+### Third-party attribution
+
+Kaisha FCA builds on work by other developers, and that work stays attributed.
+The complete list is in [`NOTICE`](NOTICE):
+
+| Component | Source | Licence | Notes |
+| --- | --- | --- | --- |
+| `src/e2ee/` — Messenger end-to-end encryption implementation | [`fbapi-unofficial`](https://github.com/bhhoang/fbapi-unofficial) (commit `a95fe05b201a4f33cc7a7a35efb34381fb76b947`) | MIT — see [`src/e2ee/LICENSE-MIT`](src/e2ee/LICENSE-MIT) | Adapted to Kaisha FCA's HTTP, cookie, logging and WebSocket transports; see [`src/e2ee/NOTICE.md`](src/e2ee/NOTICE.md). |
+| `axios` | [axios/axios](https://github.com/axios/axios) | MIT | Runtime dependency (HTTP client). |
+| `ws` | [websockets/ws](https://github.com/websockets/ws) | MIT | Runtime dependency (WebSocket transport). |
+
+Third-party copyright notices and licence texts are preserved as-is; the
+Kaisha FCA rebranding does not claim authorship of that code.
 
 ---
 
 ## License
 
-MIT © Aldwin Padronia
+MIT © 2026 Aldwin Padronia. See [LICENSE](LICENSE).
+Third-party components remain under their own licences (see [`NOTICE`](NOTICE)).
