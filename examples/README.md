@@ -98,6 +98,14 @@ Never commit `session.json`, `appstate.json`, `.kaisha/` or any `.enc` file.
 | --- | --- |
 | `group-admin.js` | Group info, rules, posts, members, permission gate and unsupported list |
 
+## Automation system
+
+| Example | Purpose |
+| --- | --- |
+| `automation.js` | Enable automations, take a group backup, run a `kaisha …` command |
+
+Full reference: [docs/automation.md](../docs/automation.md).
+
 ## Capability reporting
 
 | Example | Purpose |

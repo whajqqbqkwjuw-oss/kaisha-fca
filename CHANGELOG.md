@@ -6,6 +6,50 @@ Versioning: [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased] — Automation system
+
+### Added
+- **Automation system** (`src/automation/`): 44 automations — 20 messenger,
+  16 group, 8 account — plus a group-backup service, an interval scheduler and a
+  transport-free `kaisha automation` / `kaisha backup gc` command handler. All
+  automations are **off by default**.
+- `client.automation` / `api.automation` — `list`, `get`, `enable`, `disable`,
+  `configure`, `status`, `enableAll`, `disableAll`, `history`, `runNow`,
+  `reattach`, `shutdown`.
+- `client.backup` / `api.backup` — `createGroupBackup`, `getGroupBackup`,
+  `getHistory`, `listGroups`, `exportBackup`, `previewRestore`, `restore`, `gc`,
+  `setSchedule`, `getSchedule`, `getLogs`.
+- `client.automationCommands({ text, senderID, isAdmin })` — parses and
+  authorises `kaisha automation …` and `kaisha backup gc …`, returning
+  `{ ok, reply, data }`. The bot application keeps owning its trigger.
+- Storage adapters (`src/automation/store.js`): memory, atomic JSON file, and
+  MongoDB through a caller-supplied `Db` handle (no driver bundled). Nothing
+  credential-shaped is stored.
+- `createScheduler()` — one timer per job, no self-overlap, bounded retries,
+  `unref`-ed timers, `stopAll()`, and persistence/restore of job definitions.
+- `config.automation` — `{ store, storeFile, mongoDb, mongoPrefix, adminIDs,
+  prefix, onNotification, onEvent, maxHistory, maxMembers, backupRetention }`.
+- New package export `kaisha-fca/automation`; new typed error `NotFoundError`.
+- `client.reconnect()` — full teardown plus `listen()`; used by `autoreconnect`.
+- `client.disconnect()` now returns a promise (still safe to ignore) and awaits
+  automation shutdown so state is flushed before listeners are cleared.
+- Docs: [docs/automation.md](docs/automation.md); tests in
+  `test/automation-*.test.js` (offline, stubbed clients).
+
+### Changed
+- `KaishaClient.disconnect()` returns `Promise<void>` in the type declarations;
+  the runtime cleanup is unchanged.
+- Type declarations: `KaishaError.name` is now `string` so subclass literals type
+  check; the declaration file compiles clean under `--strict`.
+
+### Fixed
+- Automation listeners are detached before `disconnect()` clears the emitter, so
+  a later `listen()` re-attaches exactly once instead of leaking or duplicating.
+- `manager.runNow()` returns the handler's result once instead of a nested
+  `{ status, result }` envelope.
+
+---
+
 ## [Unreleased] — Universal media, Groups administration, honest capability reporting
 
 ### Added

@@ -593,6 +593,23 @@ function createMqttManager(
   }
 
   /**
+   * Removes a previously registered handler.
+   *
+   * @param {string}   topic
+   * @param {Function} fn
+   * @returns {boolean} true when a handler was removed
+   */
+  function off(topic, fn) {
+    const list = handlers.get(topic);
+    if (!list) return false;
+    const index = list.indexOf(fn);
+    if (index === -1) return false;
+    list.splice(index, 1);
+    if (list.length === 0) handlers.delete(topic);
+    return true;
+  }
+
+  /**
    * Dispatches a received payload to all handlers registered for `topic` and
    * to wildcard handlers registered under `'*'`.
    *
@@ -1354,7 +1371,7 @@ function createMqttManager(
     );
   }
 
-  return { connect, disconnect, isConnected, on, publish };
+  return { connect, disconnect, isConnected, on, off, publish };
 }
 
 // ── Exports ───────────────────────────────────────────────────────────────────

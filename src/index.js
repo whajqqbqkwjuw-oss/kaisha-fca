@@ -25,6 +25,7 @@ const mediaMime = require('./media/mime');
 const mediaDetect = require('./media/detect');
 const mediaValidate = require('./media/validate');
 const { attachListener } = require('./listener');
+const { createAutomationSystem } = require('./automation');
 const { KaishaEventEmitter } = require('./events');
 const { createPluginSystem } = require('./plugins');
 const { createHealthMonitor } = require('./health');
@@ -80,6 +81,7 @@ const errors = require('./errors');
  * await client.listen();
  */
 async function login(credentials, configOverrides = {}) {
+  const automationOptions = (configOverrides && configOverrides.automation) || {};
   const cfg = loadConfig(configOverrides);
   const logger = createLogger({ namespace: 'Kaisha FCA', level: cfg.logLevel });
 
@@ -143,11 +145,16 @@ async function login(credentials, configOverrides = {}) {
 
   const emitter = new KaishaEventEmitter();
   const pluginSystem = createPluginSystem(logger.child('Plugins'));
-  const rawAPI = createAPI(session, httpClient, logger.child('API'));
-
   const mqttManager = createMqttManager(session, logger.child('MQTT'), {
     maxReconnectAttempts: cfg.maxReconnectAttempts,
     reconnectBaseDelay: cfg.reconnectBaseDelay,
+  });
+
+  // The MQTT manager is handed to the API so plain-text sends can use
+  // Facebook's current LightSpeed transport once listen() has connected.
+  const rawAPI = createAPI(session, httpClient, logger.child('API'), {
+    mqtt: mqttManager,
+    sendTimeoutMs: cfg.sendTimeoutMs,
   });
 
   const e2eeAdapter = cfg.e2eeEnabled
@@ -165,6 +172,10 @@ async function login(credentials, configOverrides = {}) {
   // listen() idempotent: a second call must not open a second broker connection,
   // replace the manager callbacks and leave the first promise unsettled.
   let listenPromise = null;
+  // Automations are created with the client and started on the first listen();
+  // they are detached again on disconnect so nothing survives a logout.
+  let automationSystem = null;
+  let automationStarted = false;
 
   rawAPI.sendE2EEMessage = async (threadID, message) => {
     if (!e2eeAdapter) throw new Error('E2EE support is disabled by config.e2eeEnabled');
@@ -434,9 +445,24 @@ async function login(credentials, configOverrides = {}) {
 
   /** @returns {Promise<void>} */
   function listen() {
-    if (listenPromise) return listenPromise;
+    if (listenPromise) {
+      // Reconciling listeners on every listen() call is what keeps a reconnect
+      // from duplicating subscriptions: attach() is idempotent per automation.
+      if (automationSystem && automationStarted) automationSystem.manager.reattach();
+      return listenPromise;
+    }
 
     shuttingDown = false;
+    if (automationSystem) {
+      const started = automationStarted
+        ? Promise.resolve(automationSystem.manager.reattach())
+        : automationSystem.start();
+      started.then(() => {
+        automationStarted = true;
+      }).catch((err) => {
+        logger.warn(`automation: startup failed: ${err.message}`);
+      });
+    }
     listenPromise = new Promise((resolve, reject) => {
       let settled = false;
 
@@ -524,7 +550,7 @@ async function login(credentials, configOverrides = {}) {
     return listenPromise;
   }
 
-  function disconnect() {
+  async function disconnect() {
     shuttingDown = true;
     listenPromise = null;
     if (e2eeReconnectTimer) clearTimeout(e2eeReconnectTimer);
@@ -538,12 +564,35 @@ async function login(credentials, configOverrides = {}) {
     healthMonitor.stop();
     mqttManager.disconnect();
     requestManager.clearCache();
+    // Detach automations before the emitter drops every listener, so the
+    // manager's own bookkeeping matches reality and can be restored on the next
+    // listen(). Awaiting keeps state flushed for a clean restart.
+    if (automationSystem && automationStarted) {
+      automationStarted = false;
+      try {
+        await automationSystem.shutdown();
+      } catch (err) {
+        logger.warn(`automation: shutdown failed: ${err.message}`);
+      }
+    }
     emitter.removeAllListeners();
     // Release media temp files if the pipeline was used; never creates it.
     Promise.resolve()
       .then(() => rawAPI.disposeMedia())
       .catch((err) => logger.warn(`media cleanup on disconnect failed: ${err.message}`));
     logger.info('Kaisha FCA client disconnected');
+  }
+
+  /**
+   * Performs a full reconnect: the current connection, listeners and automation
+   * timers are torn down, then `listen()` is started again. Used by the
+   * `autoreconnect` automation; safe to call by hand as well.
+   *
+   * @returns {Promise<void>}
+   */
+  async function reconnect() {
+    await disconnect();
+    return listen();
   }
 
   /**
@@ -571,6 +620,7 @@ async function login(credentials, configOverrides = {}) {
     health: healthMonitor,
     request: requestManager,
     listen,
+    reconnect,
     connectE2EE,
     e2eeStatus,
     verifyE2EEServerSignedPreKey,
@@ -579,6 +629,32 @@ async function login(credentials, configOverrides = {}) {
     use,
     addMiddleware,
   };
+
+  // Automation system: created with the client, started on listen(), stopped on
+  // disconnect(). Storage defaults to memory; pass
+  // `config.automation = { storeFile }` or `{ mongoDb }` to persist.
+  automationSystem = createAutomationSystem({
+    client,
+    logger: logger.child('Automation'),
+    options: automationOptions,
+  });
+  client.automation = automationSystem.manager;
+  client.backup = automationSystem.backup;
+  client.automationCommands = automationSystem.commands;
+  client.automationStore = automationSystem.store;
+
+  // `api.automation` / `api.backup` mirror the client for callers that work with
+  // the wrapped API object directly (plugins, middlewares).
+  Object.defineProperty(api, 'automation', {
+    configurable: true,
+    enumerable: true,
+    get: () => automationSystem.manager,
+  });
+  Object.defineProperty(api, 'backup', {
+    configurable: true,
+    enumerable: true,
+    get: () => automationSystem.backup,
+  });
 
   logger.info(`Kaisha FCA client ready (user: ${session.data.userID})`);
   return client;

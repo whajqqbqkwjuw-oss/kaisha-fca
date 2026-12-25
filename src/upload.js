@@ -12,9 +12,31 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { Readable } = require('stream');
 
+const { AttachmentError } = require('./errors');
+
 const UPLOAD_URL = 'https://upload.facebook.com/ajax/mercury/upload.php';
+
+/**
+ * Response fields Facebook uses to identify an uploaded attachment, in the
+ * order they are checked, mapped to the attachment category they imply.
+ *
+ * Captured responses carry one of these per upload. GIFs come back as
+ * `gif_id` — the identifier is real, but it is *not* a generic `uploadID`, and
+ * treating it as one (or ignoring it) is what produced `uploadID: null`.
+ *
+ * @type {Readonly<Record<string, 'image'|'video'|'audio'|'file'>>}
+ */
+const UPLOAD_ID_FIELDS = Object.freeze({
+  image_id: 'image',
+  gif_id: 'image',
+  video_id: 'video',
+  audio_id: 'audio',
+  file_id: 'file',
+  attachment_id: 'file',
+});
 
 /**
  * Map of file extensions to MIME types for the attachment types that
@@ -170,6 +192,149 @@ function generateBoundary() {
 }
 
 /**
+ * Parses an upload response body.
+ *
+ * @param {string|object} raw
+ * @returns {{metadata: object, payload: object}}
+ * @throws {AttachmentError} when the body is not JSON.
+ */
+function parseUploadBody(raw) {
+  const text = typeof raw === 'string' ? raw : JSON.stringify(raw ?? '');
+  const cleaned = text.replace(/^for\s*\(\s*;;\s*\)\s*;/, '');
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('not an object');
+    }
+    return { parsed, text: cleaned };
+  } catch {
+    throw new AttachmentError(
+      `Upload response is not valid JSON: ${cleaned.slice(0, 200)}`,
+      { stage: 'parse', body: cleaned.slice(0, 300) },
+    );
+  }
+}
+
+/**
+ * Locates the metadata object in an upload response.
+ *
+ * Facebook has returned `{payload:{metadata:[{…}]}}`, `{payload:{metadata:{…}}}`
+ * and `{payload:{attachments:[{…}]}}` across surfaces, so all three are read.
+ *
+ * @param {object} parsed
+ * @returns {object|null}
+ */
+function findUploadMetadata(parsed) {
+  const payload = parsed && parsed.payload ? parsed.payload : null;
+  if (!payload || typeof payload !== 'object') return null;
+
+  const metadata = payload.metadata ?? payload.attachments ?? payload.files;
+  if (Array.isArray(metadata)) return metadata[0] && typeof metadata[0] === 'object' ? metadata[0] : null;
+  if (metadata && typeof metadata === 'object') return metadata;
+  return null;
+}
+
+/**
+ * Extracts the attachment identifier from upload metadata.
+ *
+ * @param {object} metadata
+ * @returns {{attachmentID: string, idField: string, idKind: 'image'|'video'|'audio'|'file'}|null}
+ */
+function extractAttachmentID(metadata) {
+  if (!metadata || typeof metadata !== 'object') return null;
+  for (const [field, kind] of Object.entries(UPLOAD_ID_FIELDS)) {
+    const value = metadata[field];
+    if (value === undefined || value === null || value === '') continue;
+    if (typeof value !== 'string' && typeof value !== 'number') continue;
+    return { attachmentID: String(value), idField: field, idKind: kind };
+  }
+  return null;
+}
+
+/**
+ * Validates that the identifier Facebook returned matches the uploaded file's
+ * category. A video ID for an image upload means the response does not belong to
+ * this request, so it must not be reported as success.
+ *
+ * @param {'image'|'video'|'audio'|'file'} expected
+ * @param {'image'|'video'|'audio'|'file'} actual
+ * @returns {boolean}
+ */
+function idKindMatches(expected, actual) {
+  if (expected === actual) return true;
+  // Facebook answers document uploads with file_id, and images sent as files
+  // (e.g. SVG) can legitimately come back as file_id.
+  if (expected === 'file' || actual === 'file') return true;
+  return false;
+}
+
+/**
+ * Bounded, in-process memo of successful uploads, keyed by content hash, so a
+ * caller-level retry (or two concurrent sends of the same file) cannot upload
+ * the same bytes twice.
+ *
+ * @param {object} [options={}]
+ * @param {number} [options.ttlMs=300000]  How long a confirmed ID is reused.
+ * @param {number} [options.maxEntries=200]
+ * @returns {{run: Function, size: Function, clear: Function}}
+ */
+function createUploadCache({ ttlMs = 5 * 60 * 1000, maxEntries = 200 } = {}) {
+  /** @type {Map<string, {value: object, expiresAt: number}>} */
+  const completed = new Map();
+  /** @type {Map<string, Promise<object>>} */
+  const inflight = new Map();
+
+  function prune() {
+    const now = Date.now();
+    for (const [key, entry] of completed) {
+      if (entry.expiresAt <= now) completed.delete(key);
+    }
+    while (completed.size > maxEntries) {
+      const oldest = completed.keys().next().value;
+      completed.delete(oldest);
+    }
+  }
+
+  /**
+   * Runs `fn` once per key and reuses the result while it is fresh.
+   *
+   * @param {string} key
+   * @param {() => Promise<object>} fn
+   * @returns {Promise<object>}
+   */
+  async function run(key, fn) {
+    prune();
+    const hit = completed.get(key);
+    if (hit) return { ...hit.value, deduplicated: true };
+
+    const pending = inflight.get(key);
+    if (pending) {
+      const value = await pending;
+      return { ...value, deduplicated: true };
+    }
+
+    const promise = (async () => fn())();
+    inflight.set(key, promise);
+    try {
+      const value = await promise;
+      completed.set(key, { value, expiresAt: Date.now() + ttlMs });
+      return value;
+    } finally {
+      inflight.delete(key);
+    }
+  }
+
+  return {
+    run,
+    size: () => completed.size,
+    clear: () => { completed.clear(); inflight.clear(); },
+  };
+}
+
+/** Process-wide upload cache shared by every client instance. */
+const defaultUploadCache = createUploadCache();
+
+/**
  * Uploads a single attachment to Facebook's Messenger upload endpoint.
  *
  * @param {AttachmentSource}              source
@@ -179,81 +344,127 @@ function generateBoundary() {
  * @returns {Promise<UploadedAttachment>}
  * @throws {Error} If the upload fails or Facebook returns no attachment ID.
  */
-async function uploadAttachment(source, session, httpClient, logger) {
+async function uploadAttachment(source, session, httpClient, logger, options = {}) {
+  if (!source || typeof source !== 'object' || source.data === undefined) {
+    throw new AttachmentError('uploadAttachment: source must be { data, filename }', { stage: 'validate' });
+  }
+  if (typeof source.filename !== 'string' || source.filename.trim() === '') {
+    throw new AttachmentError('uploadAttachment: source.filename must be a non-empty string', { stage: 'validate' });
+  }
+  if (!session || !session.data || !session.data.dtsg) {
+    throw new AttachmentError('uploadAttachment: the session has no fb_dtsg token; log in again', { stage: 'validate' });
+  }
+
   const mimeType = source.mimeType ?? resolveMimeType(source.filename);
+  const expectedKind = resolveAttachmentType(mimeType);
+  const cache = options.cache === null ? null : (options.cache || defaultUploadCache);
+
   logger.debug(`Uploading attachment "${source.filename}" (${mimeType})`);
-
   const fileBuffer = await readSource(source);
-  const boundary = generateBoundary();
 
-  const fields = {
-    fb_dtsg: session.data.dtsg,
-    fb_dtsg_ag: session.data.fbDtsgAg,
-    __user: session.data.userID,
-    __a: '1',
-    lsd: session.data.siteData,
-  };
-
-  const body = buildMultipartBody(
-    fields,
-    'upload_1024',
-    source.filename,
-    mimeType,
-    fileBuffer,
-    boundary
-  );
-
-  const res = await httpClient.request({
-    method: 'POST',
-    url: UPLOAD_URL,
-    data: body,
-    headers: {
-      'content-type': `multipart/form-data; boundary=${boundary}`,
-      'origin': 'https://www.facebook.com',
-      'referer': 'https://www.facebook.com/',
-      'x-requested-with': 'XMLHttpRequest',
-    },
-  });
-
-  const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-  const cleaned = text.replace(/^for\s*\(;;\);/, '');
-
-  let parsed;
-  try {
-    parsed = JSON.parse(cleaned);
-  } catch {
-    throw new Error(`Upload response is not valid JSON: ${cleaned.slice(0, 200)}`);
+  if (fileBuffer.length === 0) {
+    throw new AttachmentError(`Attachment "${source.filename}" is empty`, { stage: 'validate' });
   }
 
-  if (res.status >= 400) {
-    const msg = parsed?.error?.message ?? parsed?.errorDescription ?? `HTTP ${res.status}`;
-    throw new Error(`Attachment upload failed: ${msg}`);
-  }
+  const cacheKey = crypto.createHash('sha256')
+    .update(fileBuffer)
+    .update('\0')
+    .update(source.filename)
+    .digest('hex');
 
-  const metadata = parsed?.payload?.metadata?.[0] ?? {};
-  const attachmentID =
-    metadata.image_id ??
-    metadata.video_id ??
-    metadata.audio_id ??
-    metadata.file_id ??
-    metadata.attachment_id ??
-    null;
+  const performUpload = async () => {
+    const boundary = generateBoundary();
 
-  if (!attachmentID) {
-    throw new Error(
-      'Upload succeeded but Facebook returned no attachment ID. ' +
-      `Raw response: ${cleaned.slice(0, 300)}`
+    const fields = {
+      fb_dtsg: session.data.dtsg,
+      fb_dtsg_ag: session.data.fbDtsgAg ?? '',
+      __user: session.data.userID,
+      __a: '1',
+      lsd: session.data.siteData ?? '',
+    };
+
+    const body = buildMultipartBody(
+      fields,
+      'upload_1024',
+      source.filename,
+      mimeType,
+      fileBuffer,
+      boundary,
     );
-  }
 
-  logger.debug(`Attachment uploaded. ID: ${attachmentID}`);
+    const res = await httpClient.request({
+      method: 'POST',
+      url: UPLOAD_URL,
+      data: body,
+      headers: {
+        'content-type': `multipart/form-data; boundary=${boundary}`,
+        'origin': 'https://www.facebook.com',
+        'referer': 'https://www.facebook.com/',
+        'x-requested-with': 'XMLHttpRequest',
+      },
+    });
 
-  return {
-    attachmentID:   String(attachmentID),
-    filename:       source.filename,
-    mimeType,
-    attachmentType: resolveAttachmentType(mimeType),
+    const { parsed, text } = parseUploadBody(res.data);
+
+    if (res.status >= 400) {
+      const message = (parsed && parsed.error && (parsed.error.message || parsed.error))
+        || parsed?.errorDescription
+        || `HTTP ${res.status}`;
+      throw new AttachmentError(
+        `Attachment upload failed: ${typeof message === 'string' ? message : JSON.stringify(message).slice(0, 200)}`,
+        { stage: 'request', statusCode: res.status, body: text.slice(0, 300) },
+      );
+    }
+
+    if (parsed && parsed.error) {
+      const detail = typeof parsed.error === 'string' ? parsed.error : JSON.stringify(parsed.error).slice(0, 200);
+      throw new AttachmentError(`Attachment upload was rejected: ${detail}`, {
+        stage: 'request',
+        statusCode: res.status,
+        body: text.slice(0, 300),
+      });
+    }
+
+    const metadata = findUploadMetadata(parsed);
+    const identified = extractAttachmentID(metadata);
+
+    if (!identified) {
+      // Distinguish "Facebook answered nothing usable" from "answered with the
+      // wrong kind of identifier" so the diagnosis is actionable.
+      const keys = metadata ? Object.keys(metadata).slice(0, 12).join(', ') : '(no metadata)';
+      throw new AttachmentError(
+        `Upload of "${source.filename}" was not confirmed: Facebook returned no attachment ID `
+        + `(expected one of ${Object.keys(UPLOAD_ID_FIELDS).join(', ')}; metadata keys: ${keys})`,
+        { stage: 'confirm', statusCode: res.status, body: text.slice(0, 300) },
+      );
+    }
+
+    if (!idKindMatches(expectedKind, identified.idKind)) {
+      throw new AttachmentError(
+        `Upload of "${source.filename}" was not confirmed: Facebook returned a ${identified.idKind} ID `
+        + `(${identified.idField}) for a ${expectedKind} upload`,
+        { stage: 'confirm', statusCode: res.status, body: text.slice(0, 300) },
+      );
+    }
+
+    logger.debug(`Attachment uploaded. ${identified.idField}=${identified.attachmentID}`);
+
+    return {
+      attachmentID: identified.attachmentID,
+      idField: identified.idField,
+      idKind: identified.idKind,
+      filename: source.filename,
+      mimeType: metadata.mimeType ?? metadata.filetype ?? mimeType,
+      filetype: metadata.filetype ?? null,
+      attachmentType: expectedKind,
+    };
   };
+
+  const result = cache ? await cache.run(cacheKey, performUpload) : await performUpload();
+  if (result.deduplicated) {
+    logger.debug(`Reused confirmed upload for "${source.filename}" (${result.attachmentID})`);
+  }
+  return result;
 }
 
 /**
@@ -279,4 +490,17 @@ async function uploadAttachments(sources, session, httpClient, logger) {
   return results;
 }
 
-module.exports = { uploadAttachment, uploadAttachments, resolveMimeType, resolveAttachmentType };
+module.exports = {
+  uploadAttachment,
+  uploadAttachments,
+  resolveMimeType,
+  resolveAttachmentType,
+  // Exported for testing and for callers that want the same parsing rules.
+  parseUploadBody,
+  findUploadMetadata,
+  extractAttachmentID,
+  idKindMatches,
+  createUploadCache,
+  UPLOAD_ID_FIELDS,
+  UPLOAD_URL,
+};

@@ -34,6 +34,7 @@ GitHub: [whajqqbqkwjuw-oss/kaisha-fca](https://github.com/whajqqbqkwjuw-oss/kais
 - [Group Management](#group-management)
 - [Message History & Search](#message-history--search)
 - [Groups Administration](#groups-administration-facebookcom-groups)
+- [Automation System](#automation-system)
 - [Media](#media)
 - [Pages & Stories](#pages--stories)
 - [Cache Manager](#cache-manager)
@@ -777,6 +778,60 @@ const page2 = await client.api.fetchMessageHistory('<threadID>', {
 // Search within a thread
 const msgs = await client.api.searchMessages('<threadID>', 'hello', { limit: 20 });
 ```
+
+---
+
+## Automation System
+
+44 automations (20 messenger, 16 group, 8 account), a group-backup service and
+the `kaisha automation` / `kaisha backup gc` command handler. They run on top of
+the existing event emitter and public API — no second event system, no duplicated
+Facebook code — and **every automation is OFF by default**.
+
+```js
+const client = await login({ type: 'appstate', appstate }, {
+  automation: {
+    storeFile: '.kaisha/automation.json',   // or { mongoDb: db }, or omit for memory
+    adminIDs: ['100000000000001'],
+    onNotification: (n) => console.log(n.automation, n.title, n.body),
+  },
+});
+
+await client.listen();                       // starts what was enabled last time
+
+client.automation.enable('autoread');
+client.automation.configure('autoreply', { reply: 'Hi {name}!', cooldownMs: 5000 });
+console.log(client.automation.status());
+
+// Group backup: records, member snapshots, diffs, export, honest preview/restore
+const record = await client.backup.createGroupBackup('<groupID>');
+const plan = await client.backup.previewRestore(record.backupID);
+
+// Bot-side command handler (the bot keeps owning its trigger and admin checks)
+const { ok, reply } = await client.automationCommands({
+  text: 'kaisha automation on autoread',
+  senderID: '<senderID>',
+});
+```
+
+Each automation keeps its own settings row (`enabled`, `config`, counters, scratch
+state) in a memory, JSON-file or MongoDB store, so a restart restores exactly what
+was on. Enabling attaches one listener per event and one scheduler job; disabling
+detaches them; reconnects and repeated `listen()` calls never duplicate listeners
+or timers. Handler failures are caught, recorded and reported without stopping
+the other automations.
+
+Three automations are marked unavailable instead of faked: `autopresence`
+(publishing your own presence needs Facebook's gateway websocket, which this
+library does not implement), `autodeliverymonitoring` (the MQTT stream carries
+read receipts, not per-message delivery receipts) and
+`automoderatorchangenotification` (no moderator flag or event exists on the web
+surface).
+Group backup stores admins/moderators as `null` for the same reason, and
+`restore()` only attempts invites plus name/description — it never claims to
+restore membership.
+
+Full reference: [docs/automation.md](docs/automation.md).
 
 ---
 

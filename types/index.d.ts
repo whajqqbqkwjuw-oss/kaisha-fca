@@ -11,7 +11,7 @@ import type { Readable } from 'stream';
 
 // ─── Errors ───────────────────────────────────────────────────────────────────
 
-export class KaishaError          extends Error { name: 'KaishaError'; }
+export class KaishaError          extends Error { name: string; }
 export class AuthenticationError  extends KaishaError { name: 'AuthenticationError'; }
 export class NetworkError         extends KaishaError { name: 'NetworkError'; statusCode?: number; }
 export class ConnectionError      extends KaishaError { name: 'ConnectionError'; }
@@ -47,6 +47,8 @@ export interface KaishaConfig {
   e2eeEnabled?:          boolean;
   e2eeDevicePath?:       string;
   health?:               HealthConfig;
+  /** Opt-in automation system settings (see `AutomationOptions`). */
+  automation?:           AutomationOptions;
 }
 
 // ─── Credentials ─────────────────────────────────────────────────────────────
@@ -764,6 +766,8 @@ export interface KaishaClient {
   readonly pages:    PagesCapability;
   readonly stories:  StoriesCapability;
   listen():          Promise<void>;
+  /** Full reconnect: tear the connection down and listen again. */
+  reconnect():       Promise<void>;
   connectE2EE():     Promise<E2EEConnectionInfo>;
   /** Key-free E2EE readiness state; null when E2EE is disabled. */
   e2eeStatus():      E2EEStatus | null;
@@ -776,7 +780,7 @@ export interface KaishaClient {
     serverSignedPreKeyId: number | null;
     localSignedPreKeyId: number | null;
   }>;
-  disconnect():      void;
+  disconnect():      Promise<void>;
   isConnected():     boolean;
   use(plugin: KaishaPlugin, options?: Record<string, unknown>): Promise<void>;
   addMiddleware(fn: MiddlewareFn): void;
@@ -979,8 +983,240 @@ export interface KaishaClient {
   readonly health: HealthMonitorInstance;
   readonly request: RequestManager;
   listen(): Promise < void > ;
-  disconnect(): void;
+  disconnect(): Promise<void>;
   isConnected(): boolean;
   use(plugin: KaishaPlugin, options ? : Record < string, unknown > ): Promise < void > ;
   addMiddleware(fn: MiddlewareFn): void;
+}
+
+// ─── Automation system ────────────────────────────────────────────────────────
+
+/** Storage adapter used by the automation system. */
+export interface AutomationStore {
+  kind: string;
+  get(collection: string, key: string): unknown | Promise<unknown>;
+  set(collection: string, key: string, value: unknown): void | Promise<void>;
+  delete(collection: string, key: string): void | Promise<void>;
+  list(collection: string): Array<{ key: string; value: any }> | Promise<Array<{ key: string; value: any }>>;
+  clear(collection: string): void | Promise<void>;
+  push(collection: string, value: unknown, options?: { max?: number }): Promise<unknown>;
+  close?(): Promise<void>;
+}
+
+export interface AutomationOptions {
+  /** Use an existing store (takes precedence over everything else). */
+  store?: AutomationStore;
+  /** Persist to an atomically written JSON file. */
+  storeFile?: string;
+  /** Persist through an existing MongoDB `Db`/client handle. No driver is bundled. */
+  mongoDb?: { collection(name: string): unknown };
+  mongoPrefix?: string;
+  /** Senders allowed to run `kaisha automation …` / `kaisha backup gc …`. */
+  adminIDs?: string[];
+  /** Command prefix, default `kaisha`. */
+  prefix?: string;
+  /** Receives every notification an automation raises. */
+  onNotification?: (notification: AutomationNotification) => void | Promise<void>;
+  /** Side channel for automation-emitted events. */
+  onEvent?: (event: string, payload: unknown) => void;
+  maxHistory?: number;
+  maxMembers?: number;
+  backupRetention?: number;
+  onWarning?: (message: string) => void;
+}
+
+export interface AutomationNotification {
+  automation: string;
+  level: 'info' | 'warning' | 'error';
+  title?: string;
+  body?: string;
+  threadID?: string;
+  at?: string;
+  data?: Record<string, unknown>;
+}
+
+export interface AutomationConfigSchema {
+  [option: string]: string | number | boolean | string[] | object[] | null;
+}
+
+export interface AutomationDescription {
+  name: string;
+  group: 'messenger' | 'group' | 'account';
+  description: string;
+  available: boolean;
+  unavailableReason: string | null;
+  enabled: boolean;
+  config: AutomationConfigSchema;
+  defaults: AutomationConfigSchema;
+  events: string[];
+  schedule: { intervalMs: number } | null;
+  listening: boolean;
+  runCount: number;
+  failureCount: number;
+  lastRunAt: number | null;
+  lastError: string | null;
+  updatedAt: string | null;
+}
+
+export interface AutomationHistoryEntry {
+  automation: string;
+  event: string;
+  status: 'ok' | 'error' | 'skipped';
+  at: string;
+  durationMs?: number;
+  error?: string;
+  reason?: string;
+  result?: unknown;
+}
+
+export interface AutomationStatus {
+  total: number;
+  enabled: number;
+  available: number;
+  unavailable: string[];
+  listening: number;
+  jobs: Array<{ key: string; owner: string | null; intervalMs: number; runs: number; failures: number; inFlight: boolean }>;
+  jobCount: number;
+  byGroup: { messenger: number; group: number; account: number };
+  shutdown: boolean;
+}
+
+export interface AutomationManager {
+  init(options?: { resume?: boolean }): Promise<{ restored: number; started: number }>;
+  list(): AutomationDescription[];
+  get(name: string): AutomationDescription;
+  enable(name: string | string[], config?: AutomationConfigSchema): AutomationDescription | Array<AutomationDescription | { name: string; enabled: false; skipped: string }>;
+  disable(name: string | string[]): AutomationDescription | AutomationDescription[];
+  configure(name: string, config: AutomationConfigSchema): AutomationDescription;
+  status(): AutomationStatus;
+  enableAll(options?: { group?: 'messenger' | 'group' | 'account' }): Array<{ name: string; enabled: boolean }>;
+  disableAll(): Array<{ name: string; enabled: boolean }>;
+  history(options?: { name?: string; limit?: number }): Promise<AutomationHistoryEntry[]>;
+  /** Resolves once every queued settings write has been flushed. */
+  flushSettings(): Promise<void>;
+  runNow(name: string): Promise<{ status: 'ok' | 'error' | 'skipped'; result?: unknown; error?: string }>;
+  reattach(): { reattached: number; jobs: number };
+  shutdown(): Promise<void>;
+  listenersFor(name: string): string[];
+  readonly definitions: () => unknown[];
+}
+
+export interface GroupBackupMember {
+  userID: string;
+  name: string | null;
+  url: string | null;
+}
+
+export interface GroupBackupRecord {
+  backupID: string;
+  groupID: string;
+  groupName: string | null;
+  createdAt: string;
+  reason: string;
+  status: 'complete' | 'partial';
+  info: Record<string, string | number | null>;
+  members: GroupBackupMember[];
+  memberCount: number;
+  membersComplete: boolean;
+  /** Always `null`: Facebook's web surface exposes no admin flag for others. */
+  admins: null;
+  /** Always `null`: Facebook's web surface exposes no moderator flag. */
+  moderators: null;
+  roleSource: 'unavailable';
+  previousBackupID: string | null;
+  changes: { added: string[]; removed: string[]; infoChanged: string[] };
+  limitations: string[];
+  checksum: string;
+  schemaVersion: number;
+  deduplicated?: boolean;
+}
+
+export interface BackupRestorePlan {
+  backupID: string;
+  groupID: string;
+  liveMemberCount: number;
+  backupMemberCount: number;
+  missingMembers: string[];
+  newMembers: string[];
+  infoDiff: Array<{ field: string; backup: unknown; live: unknown }>;
+  actions: Array<{ type: string; available: boolean; userIDs?: string[]; note: string }>;
+  limitations: string[];
+  applied: boolean;
+  skippedReason?: string;
+  performed?: Array<Record<string, unknown>>;
+  membershipRestored?: boolean;
+  note?: string;
+}
+
+export interface GroupBackupService {
+  createGroupBackup(groupID: string, options?: { reason?: string; limit?: number }): Promise<GroupBackupRecord>;
+  getGroupBackup(groupID: string): Promise<GroupBackupRecord | null>;
+  getHistory(groupID: string, options?: { limit?: number }): Promise<Array<Record<string, unknown>>>;
+  listGroups(): Promise<Array<{ groupID: string; groupName: string | null; backupCount: number; lastBackupAt: string | null }>>;
+  exportBackup(target: string, options?: { format?: 'json' | 'csv'; byID?: boolean }): Promise<string>;
+  /** Alias of `exportBackup`. */
+  export(target: string, options?: { format?: 'json' | 'csv'; byID?: boolean }): Promise<string>;
+  previewRestore(backupID: string): Promise<BackupRestorePlan>;
+  restore(backupID: string, options?: { inviteMissing?: boolean; updateInfo?: boolean }): Promise<BackupRestorePlan>;
+  gc(options?: { keep?: number }): Promise<{ groups: number; removed: number }>;
+  setSchedule(schedule?: { enabled?: boolean; intervalMs?: number; groupIDs?: string[]; notifyAdmins?: boolean }): Promise<Record<string, unknown>>;
+  getSchedule(): Promise<Record<string, unknown> | null>;
+  getLogs(options?: { limit?: number }): Promise<Array<Record<string, unknown>>>;
+  readonly LIMITATIONS: readonly string[];
+}
+
+export interface AutomationCommandInput {
+  text: string;
+  senderID?: string;
+  isAdmin?: boolean;
+}
+
+export interface AutomationCommandResult {
+  ok: boolean;
+  reply: string;
+  data?: unknown;
+}
+
+export type AutomationCommandHandler = (input: AutomationCommandInput) => Promise<AutomationCommandResult>;
+
+export function createAutomationSystem(params: {
+  client: KaishaClient;
+  logger?: Logger;
+  options?: AutomationOptions;
+}): {
+  store: AutomationStore;
+  manager: AutomationManager;
+  backup: GroupBackupService;
+  commands: AutomationCommandHandler;
+  scheduler: { list(): unknown[]; size(): number; stopAll(): void };
+  start(options?: { resume?: boolean }): Promise<{ restored: number; started: number }>;
+  shutdown(): Promise<void>;
+};
+
+export function createAutomationManager(deps: object): AutomationManager;
+export function createBackupService(options: object): GroupBackupService;
+export function createScheduler(deps: object): object;
+export function createCommandHandler(options: { manager: AutomationManager; backup?: GroupBackupService; adminIDs?: string[]; prefix?: string }): AutomationCommandHandler;
+export function createMemoryStore(): AutomationStore;
+export function createFileStore(options: { file: string; onWarning?: (message: string) => void }): AutomationStore;
+export function createMongoStore(options: { db: object; prefix?: string }): AutomationStore;
+
+// ─── Client extension: automation ─────────────────────────────────────────────
+
+export interface KaishaClient {
+  /** Automation manager (`api.automation` mirrors this). */
+  readonly automation: AutomationManager;
+  /** Group backup service (`api.backup` mirrors this). */
+  readonly backup: GroupBackupService;
+  /** Handler for `kaisha automation …` / `kaisha backup gc …` commands. */
+  readonly automationCommands: AutomationCommandHandler;
+  /** The store backing automation state (memory, JSON file or MongoDB). */
+  readonly automationStore: AutomationStore;
+}
+
+/** Thrown when a named resource (automation, backup record) does not exist. */
+export class NotFoundError extends KaishaError {
+  code: 'NOT_FOUND';
+  resource?: string;
+  identifier?: string;
 }
