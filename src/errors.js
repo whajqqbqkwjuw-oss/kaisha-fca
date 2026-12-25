@@ -134,6 +134,111 @@ class ValidationError extends KaishaError {
   }
 }
 
+/**
+ * Base class for media-pipeline failures (detection, validation, conversion,
+ * upload preparation).
+ */
+class MediaError extends KaishaError {
+  /**
+   * @param {string} message
+   * @param {string} [code] - Stable machine-readable code, e.g. 'MEDIA_TOO_LARGE'.
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, code, options) {
+    super(message, options);
+    /** @type {string|undefined} */
+    this.code = code;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), code: this.code };
+  }
+}
+
+/**
+ * Thrown when a file's format is not something the pipeline (or Facebook) can
+ * handle. The error carries the detected format and every supported format so
+ * callers can suggest a conversion path instead of guessing.
+ */
+class UnsupportedFormatError extends MediaError {
+  /**
+   * @param {string}   message
+   * @param {object}   [details={}]
+   * @param {string}   [details.format]     Detected or declared format.
+   * @param {string[]} [details.supported]  Formats that are accepted.
+   * @param {string}   [details.category]
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, 'MEDIA_UNSUPPORTED_FORMAT', options);
+    /** @type {string|undefined} */
+    this.format = details.format;
+    /** @type {string[]} */
+    this.supported = details.supported || [];
+    /** @type {string|undefined} */
+    this.category = details.category;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), format: this.format, category: this.category, supported: this.supported };
+  }
+}
+
+/**
+ * Thrown when a media file exists and is recognised but cannot be sent as-is:
+ * empty, truncated, corrupted, too large, or labelled with the wrong type.
+ */
+class MediaValidationError extends MediaError {
+  /**
+   * @param {string} message
+   * @param {object} [details={}]
+   * @param {string} [details.field]     Offending field ('size', 'signature', 'mime', …).
+   * @param {string} [details.declared]  Declared MIME type.
+   * @param {string} [details.detected]  Detected MIME type.
+   * @param {string} [details.reason]
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, details.reason || 'MEDIA_INVALID', options);
+    /** @type {string|undefined} */
+    this.field = details.field;
+    /** @type {string|undefined} */
+    this.declared = details.declared;
+    /** @type {string|undefined} */
+    this.detected = details.detected;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), field: this.field, declared: this.declared, detected: this.detected };
+  }
+}
+
+/**
+ * Thrown when an upload fails, is rejected by Facebook, or completes without
+ * returning an attachment ID. An upload is never reported as successful
+ * without that ID.
+ */
+class UploadError extends MediaError {
+  /**
+   * @param {string} message
+   * @param {object} [details={}]
+   * @param {number} [details.statusCode]
+   * @param {string} [details.phase]  'spool'|'request'|'parse'|'confirm'
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, 'MEDIA_UPLOAD_FAILED', options);
+    /** @type {number|undefined} */
+    this.statusCode = details.statusCode;
+    /** @type {string|undefined} */
+    this.phase = details.phase;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), statusCode: this.statusCode, phase: this.phase };
+  }
+}
+
 module.exports = {
   KaishaError,
   AuthenticationError,
@@ -145,4 +250,8 @@ module.exports = {
   ConfigurationError,
   AttachmentError,
   ValidationError,
+  MediaError,
+  UnsupportedFormatError,
+  MediaValidationError,
+  UploadError,
 };
