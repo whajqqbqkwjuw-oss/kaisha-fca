@@ -92,6 +92,33 @@ class ConnectionError extends KaishaError {}
 /** Thrown when a session file cannot be read, decrypted, or validated. */
 class SessionError extends KaishaError {}
 
+/**
+ * Thrown when a named resource does not exist — an unknown automation, a backup
+ * record that was never stored, and similar lookups.
+ *
+ * A lookup miss is a distinct condition from invalid input, so it gets its own
+ * type instead of reusing `ValidationError`.
+ */
+class NotFoundError extends KaishaError {
+  /**
+   * @param {string} message
+   * @param {{ resource?: string, identifier?: string }} [details={}]
+   */
+  constructor(message, details = {}) {
+    super(message);
+    /** @type {string} */
+    this.code = 'NOT_FOUND';
+    /** @type {string|undefined} */
+    this.resource = details.resource;
+    /** @type {string|undefined} */
+    this.identifier = details.identifier;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), resource: this.resource, identifier: this.identifier };
+  }
+}
+
 /** Thrown when a plugin violates its expected contract. */
 class PluginError extends KaishaError {
   /**
@@ -448,6 +475,7 @@ module.exports = {
   ConnectionError,
   SessionError,
   PluginError,
+  NotFoundError,
   ConfigurationError,
   AttachmentError,
   ValidationError,

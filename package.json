@@ -39,6 +39,10 @@
     },
     "./media": {
       "require": "./src/media/index.js"
+    },
+    "./automation": {
+      "require": "./src/automation/index.js",
+      "types": "./types/index.d.ts"
     }
   },
   "scripts": {

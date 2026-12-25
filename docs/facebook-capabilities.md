@@ -97,6 +97,27 @@ The media side of stories is fully supported — validate and upload the photo o
 video with `client.media` / `client.api.uploadMedia()` — but publishing it **as a
 story** requires the story composer, which is out of reach.
 
+## Automation
+
+The automation system (`src/automation/`) is built from the events and API calls
+listed above, so its availability follows theirs. Three automations are declared
+unavailable rather than approximated:
+
+| Automation | Status | Why |
+|---|---|---|
+| `autopresence` (publish own "active now") | **Unsupported** | Needs Facebook's gateway websocket; the MQTT sync channel does not carry it. Incoming presence is implemented and used by `autopresencemonitoring`. |
+| `autodeliverymonitoring` | **Unsupported** | The sync stream exposes read receipts (`message:seen`) but no per-message delivery receipts. `autoreadmonitoring` covers what exists. |
+| `automoderatorchangenotification` | **Unsupported** | The web payload exposes no moderator flag and no moderator-change event; only admin promotions/demotions are visible (`autoadminchangenotification`). |
+
+Group backup reflects the same limits: member lists are one page of Facebook's
+member search (≤ 100 per request), admins and moderators are stored as `null`
+because no role flag exists for other people, and `restore()` only attempts
+invites plus name/description changes. Re-adding removed members is not
+guaranteed and is never claimed.
+
+Account automations only observe and report; none of them bypasses checkpoints,
+two-factor challenges or any other authentication protection.
+
 ## Why not the Graph API for everything?
 
 The Graph API requires app review, permissions that need a business
