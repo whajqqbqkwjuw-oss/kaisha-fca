@@ -143,11 +143,16 @@ async function login(credentials, configOverrides = {}) {
 
   const emitter = new KaishaEventEmitter();
   const pluginSystem = createPluginSystem(logger.child('Plugins'));
-  const rawAPI = createAPI(session, httpClient, logger.child('API'));
-
   const mqttManager = createMqttManager(session, logger.child('MQTT'), {
     maxReconnectAttempts: cfg.maxReconnectAttempts,
     reconnectBaseDelay: cfg.reconnectBaseDelay,
+  });
+
+  // The MQTT manager is handed to the API so plain-text sends can use
+  // Facebook's current LightSpeed transport once listen() has connected.
+  const rawAPI = createAPI(session, httpClient, logger.child('API'), {
+    mqtt: mqttManager,
+    sendTimeoutMs: cfg.sendTimeoutMs,
   });
 
   const e2eeAdapter = cfg.e2eeEnabled

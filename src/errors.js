@@ -114,7 +114,31 @@ class PluginError extends KaishaError {
 class ConfigurationError extends KaishaError {}
 
 /** Thrown when an attachment upload or download fails. */
-class AttachmentError extends KaishaError {}
+class AttachmentError extends KaishaError {
+  /**
+   * @param {string} message
+   * @param {object} [details={}]
+   * @param {'validate'|'read'|'parse'|'request'|'confirm'} [details.stage]
+   * @param {number} [details.statusCode]
+   * @param {string} [details.body]  Truncated response body.
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, options);
+    /** @type {string} */
+    this.code = 'FB_ATTACHMENT_ERROR';
+    /** @type {string|undefined} */
+    this.stage = details.stage;
+    /** @type {number|undefined} */
+    this.statusCode = details.statusCode;
+    /** @type {string|undefined} */
+    this.body = details.body;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), stage: this.stage, statusCode: this.statusCode };
+  }
+}
 
 /** Thrown when an API argument fails validation. */
 class ValidationError extends KaishaError {
@@ -330,6 +354,92 @@ class NotSupportedError extends KaishaError {
   }
 }
 
+/**
+ * Thrown when Facebook does not confirm delivery of a message.
+ *
+ * `transport` records which path was attempted (`lightspeed` or `legacy-http`),
+ * `statusCode` the HTTP status when there was one, and `e2eeRequired` when the
+ * thread can only be reached through the E2EE client. Kaisha never returns
+ * `{ messageID: null }` for a failed send.
+ */
+class DeliveryError extends KaishaError {
+  /**
+   * @param {string} message
+   * @param {object} [details={}]
+   * @param {'lightspeed'|'legacy-http'} [details.transport]
+   * @param {string} [details.reason]
+   * @param {number} [details.statusCode]
+   * @param {boolean} [details.e2eeRequired]
+   * @param {string} [details.body]  Truncated response body for diagnosis.
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, options);
+    /** @type {string} */
+    this.code = 'FB_MESSAGE_DELIVERY_FAILED';
+    /** @type {string|undefined} */
+    this.transport = details.transport;
+    /** @type {string|undefined} */
+    this.reason = details.reason;
+    /** @type {number|undefined} */
+    this.statusCode = details.statusCode;
+    /** @type {boolean} */
+    this.e2eeRequired = Boolean(details.e2eeRequired);
+    /** @type {string|undefined} */
+    this.body = details.body;
+  }
+
+  toJSON() {
+    return {
+      ...super.toJSON(),
+      transport: this.transport,
+      reason: this.reason,
+      statusCode: this.statusCode,
+      e2eeRequired: this.e2eeRequired,
+    };
+  }
+}
+
+/**
+ * Thrown when a thread lookup fails after bounded retries.
+ *
+ * Callers that only need the thread name should catch this: a failed lookup must
+ * never break an unrelated operation such as sending a message.
+ */
+class ThreadInfoError extends KaishaError {
+  /**
+   * @param {string} message
+   * @param {object} [details={}]
+   * @param {string} [details.threadID]
+   * @param {number} [details.statusCode]
+   * @param {number} [details.attempts]
+   * @param {string} [details.body]
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, options);
+    /** @type {string} */
+    this.code = 'FB_THREAD_INFO_FAILED';
+    /** @type {string|undefined} */
+    this.threadID = details.threadID;
+    /** @type {number|undefined} */
+    this.statusCode = details.statusCode;
+    /** @type {number|undefined} */
+    this.attempts = details.attempts;
+    /** @type {string|undefined} */
+    this.body = details.body;
+  }
+
+  toJSON() {
+    return {
+      ...super.toJSON(),
+      threadID: this.threadID,
+      statusCode: this.statusCode,
+      attempts: this.attempts,
+    };
+  }
+}
+
 module.exports = {
   KaishaError,
   AuthenticationError,
@@ -348,4 +458,6 @@ module.exports = {
   GraphQLRequestError,
   PermissionError,
   NotSupportedError,
+  DeliveryError,
+  ThreadInfoError,
 };

@@ -9,14 +9,20 @@
  * media pipeline (sendMedia / uploadMedia) and sticker messages.
  */
 
-const { toQueryString } = require('./utils');
+const { toQueryString, sleep } = require('./utils');
 const { uploadAttachments } = require('./upload');
 const { downloadFile, downloadFiles } = require('./download');
 const { createMediaPipeline } = require('./media');
+const { createLightSpeedSender } = require('./lightspeed');
 const { createGroupsAPI } = require('./groups');
 const { createPagesAPI } = require('./pages');
 const { createStoriesAPI } = require('./stories');
-const { UploadError, MediaValidationError } = require('./errors');
+const {
+  UploadError,
+  MediaValidationError,
+  DeliveryError,
+  ThreadInfoError,
+} = require('./errors');
 
 const GRAPH_API_BASE  = 'https://www.facebook.com/api/graphql/';
 const MESSENGER_SEND  = 'https://www.facebook.com/messaging/send/';
@@ -27,6 +33,7 @@ const FRIEND_LIST_URL = 'https://www.facebook.com/chat/user_info_all/';
 const SEARCH_URL      = 'https://www.facebook.com/ajax/typeahead/search.php';
 const MSG_SEARCH_URL  = 'https://www.facebook.com/ajax/mercury/search_messages.php';
 const MSG_HISTORY_URL = 'https://www.facebook.com/ajax/mercury/thread_info.php';
+const THREAD_INFO_URL = 'https://www.facebook.com/ajax/mercury/thread_info.php';
 const SHARED_MEDIA_URL       = 'https://www.facebook.com/ajax/mercury/attachments_for_thread.php';
 const GROUP_CREATE_URL        = 'https://www.facebook.com/messaging/new_thread/';
 const GROUP_ADD_MEMBER_URL    = 'https://www.facebook.com/messaging/add_members/';
@@ -216,7 +223,7 @@ function normaliseThreadNode(node) {
  * @param {import('./logger').Logger}     logger
  * @returns {MessengerAPI}
  */
-function createAPI(session, httpClient, logger) {
+function createAPI(session, httpClient, logger, transportOptions = {}) {
   const JSON_HEADERS = {
     'content-type':       'application/x-www-form-urlencoded',
     'x-fb-friendly-name': 'MessengerRequest',
@@ -355,21 +362,48 @@ function createAPI(session, httpClient, logger) {
    * @param {string} message
    * @returns {Promise<{ messageID: string }>}
    */
-  async function sendMessage(threadID, message) {
-    logger.debug(`Sending message to thread ${threadID}`);
+  /**
+   * LightSpeed sender bound to this client's MQTT connection.
+   *
+   * Facebook removed the legacy `/messaging/send/` endpoint, so plain-text
+   * messages go over MQTT when the client is listening. `null` when no MQTT
+   * manager was supplied (the library then uses the legacy transport and
+   * reports its failures honestly).
+   *
+   * @type {{sendText: Function, isAvailable: Function}|null}
+   */
+  const lightspeed = transportOptions.mqtt
+    ? createLightSpeedSender({
+      mqtt: transportOptions.mqtt,
+      logger,
+      timeoutMs: transportOptions.sendTimeoutMs,
+    })
+    : null;
 
-    const body = buildFormBody(session, {
-      action_type:                     'ma-type:user-generated-message',
-      thread_fbid:                     threadID,
-      body:                            message,
-      has_attachment:                  'false',
-      message_id:                      generateOfflineThreadingID(),
+  /**
+   * Builds the legacy `messaging/send` form. Kept for attachments, emoji and
+   * other payloads that have no LightSpeed task, and as a fallback for clients
+   * that are not listening yet.
+   *
+   * @param {object} params
+   * @param {string} params.threadID
+   * @param {string} params.body
+   * @param {string|null} [params.replyToMessageID]
+   * @param {boolean} [params.hasAttachment=false]
+   * @returns {string}
+   */
+  function buildSendForm({ threadID, body, replyToMessageID = null, hasAttachment = false }) {
+    const otid = generateOfflineThreadingID();
+    return buildFormBody(session, {
       client:                          'mercury',
+      action_type:                     'ma-type:user-generated-message',
+      author:                          `fbid:${session.data.userID}`,
       timestamp:                       String(Date.now()),
       timestamp_absolute:              'Today',
       timestamp_relative:              new Date().toLocaleTimeString(),
       timestamp_time_passed:           '0',
       is_unread:                       'false',
+      is_cleared:                      'false',
       is_forward:                      'false',
       is_filtered_content:             'false',
       is_filtered_content_bh:          'false',
@@ -379,21 +413,122 @@ function createAPI(session, httpClient, logger) {
       is_spoof_warning:                'false',
       source:                          'source:chat:web',
       'source_tags[0]':                'source:chat',
+      body,
+      html_body:                       'false',
+      ui_push_phase:                   'V3',
+      status:                          '0',
+      offline_threading_id:            otid,
+      message_id:                      otid,
+      threading_id:                    otid,
+      'ephemeral_ttl_mode:':           '0',
+      manual_retry_cnt:                '0',
+      has_attachment:                  String(Boolean(hasAttachment)),
+      thread_fbid:                     threadID,
+      replied_to_message_id:           replyToMessageID ?? '',
     });
+  }
 
-    const res = await httpClient.post(MESSENGER_SEND, body, {
-      headers: JSON_HEADERS,
-    });
+  /**
+   * Extracts the confirmed message ID from a legacy send response.
+   *
+   * @param {object} res
+   * @returns {string|null}
+   */
+  function extractSentMessageID(res) {
+    const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
+    const match = /"message_id"\s*:\s*"([^"]+)"/.exec(text);
+    return match ? match[1] : null;
+  }
 
-    const text       = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-    const msgIDMatch = text.match(/"message_id"\s*:\s*"([^"]+)"/);
-    const messageID  = msgIDMatch ? msgIDMatch[1] : null;
-
-    if (!messageID && res.status >= 400) {
-      throw new Error(`Failed to send message (HTTP ${res.status})`);
+  /**
+   * Sends a plain-text message, preferring Facebook's current LightSpeed
+   * transport and falling back to the legacy HTTP endpoint only when no MQTT
+   * connection is available.
+   *
+   * Resolves only when delivery is confirmed; every failure path throws a
+   * `DeliveryError` (never `{ messageID: null }`).
+   *
+   * @param {object} params
+   * @param {string} params.threadID
+   * @param {string} params.body
+   * @param {string|null} [params.replyToMessageID]
+   * @param {boolean} [params.hasAttachment=false]
+   * @param {string} [params.label='sendMessage']  Used in error messages.
+   * @returns {Promise<{ messageID: string, transport: 'lightspeed'|'legacy-http' }>}
+   */
+  async function deliverText({ threadID, body, replyToMessageID = null, hasAttachment = false, label = 'sendMessage' }) {
+    if (typeof threadID !== 'string' || threadID.trim() === '') {
+      throw new DeliveryError(`${label}: threadID must be a non-empty string`, { reason: 'invalid-thread-id' });
+    }
+    if (typeof body !== 'string') {
+      throw new DeliveryError(`${label}: message must be a string`, { reason: 'invalid-body' });
+    }
+    if (replyToMessageID != null && (typeof replyToMessageID !== 'string' || replyToMessageID.trim() === '')) {
+      throw new DeliveryError(`${label}: replyToMessageID must be a non-empty string when provided`, { reason: 'invalid-reply-id' });
     }
 
-    logger.debug(`Message sent, ID: ${messageID}`);
+    if (lightspeed && !hasAttachment && lightspeed.isAvailable()) {
+      const result = await lightspeed.sendText({
+        threadID,
+        text: body,
+        replyToMessageID,
+        otid: generateOfflineThreadingID(),
+      });
+      return { messageID: result.messageID, transport: 'lightspeed' };
+    }
+
+    const form = buildSendForm({ threadID, body, replyToMessageID, hasAttachment });
+    const res = await httpClient.post(MESSENGER_SEND, form, { headers: JSON_HEADERS });
+    const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
+    const messageID = extractSentMessageID(res);
+
+    if (res.status >= 400) {
+      const hint = res.status === 404
+        ? ' Facebook has removed the legacy /messaging/send/ endpoint: connect the MQTT listener (client.listen()) so messages are sent over LightSpeed.'
+        : '';
+      throw new DeliveryError(
+        `${label} failed (HTTP ${res.status}).${hint}`,
+        {
+          transport: 'legacy-http',
+          reason: res.status === 404 ? 'endpoint-removed' : 'http-error',
+          statusCode: res.status,
+          body: text.slice(0, 300),
+        },
+      );
+    }
+
+    // Facebook can answer 200 with an application-level error payload.
+    let parsed = null;
+    try {
+      parsed = parseFBResponse(res.data);
+    } catch {
+      parsed = null;
+    }
+    const appError = parsed && (parsed.error || (parsed.payload && parsed.payload.error));
+    if (appError) {
+      const detail = typeof appError === 'string' ? appError : JSON.stringify(appError);
+      throw new DeliveryError(`${label} was rejected by Facebook: ${detail}`, {
+        transport: 'legacy-http',
+        reason: 'rejected',
+        statusCode: res.status,
+        body: text.slice(0, 300),
+      });
+    }
+
+    if (!messageID) {
+      throw new DeliveryError(
+        `${label}: Facebook did not confirm the message with a message ID`,
+        { transport: 'legacy-http', reason: 'unconfirmed', statusCode: res.status, body: text.slice(0, 300) },
+      );
+    }
+
+    return { messageID, transport: 'legacy-http' };
+  }
+
+  async function sendMessage(threadID, message) {
+    logger.debug(`Sending message to thread ${threadID}`);
+    const { messageID, transport } = await deliverText({ threadID, body: message, label: 'sendMessage' });
+    logger.debug(`Message sent over ${transport}, ID: ${messageID}`);
     return { messageID };
   }
 
@@ -407,31 +542,13 @@ function createAPI(session, httpClient, logger) {
    */
   async function replyMessage(threadID, message, replyToMessageID) {
     logger.debug(`Replying to message ${replyToMessageID} in thread ${threadID}`);
-
-    const body = buildFormBody(session, {
-      action_type:           'ma-type:user-generated-message',
-      thread_fbid:           threadID,
-      body:                  message,
-      has_attachment:        'false',
-      message_id:            generateOfflineThreadingID(),
-      replied_to_message_id: replyToMessageID,
-      client:                'mercury',
-      timestamp:             String(Date.now()),
+    const { messageID, transport } = await deliverText({
+      threadID,
+      body: message,
+      replyToMessageID,
+      label: 'replyMessage',
     });
-
-    const res = await httpClient.post(MESSENGER_SEND, body, {
-      headers: JSON_HEADERS,
-    });
-
-    const text       = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-    const msgIDMatch = text.match(/"message_id"\s*:\s*"([^"]+)"/);
-    const messageID  = msgIDMatch ? msgIDMatch[1] : null;
-
-    if (!messageID && res.status >= 400) {
-      throw new Error(`Failed to send reply (HTTP ${res.status})`);
-    }
-
-    logger.debug(`Reply sent, ID: ${messageID}`);
+    logger.debug(`Reply sent over ${transport}, ID: ${messageID}`);
     return { messageID };
   }
 
@@ -540,36 +657,137 @@ function createAPI(session, httpClient, logger) {
    * @property {string}   imageSrc
    * @property {number}   messageCount
    */
-  async function fetchThreadInfo(threadID) {
-    logger.debug(`Fetching thread info for ${threadID}`);
+  async function fetchThreadInfo(threadID, options = {}) {
+    if (typeof threadID !== 'string' || threadID.trim() === '') {
+      throw new ThreadInfoError('fetchThreadInfo: threadID must be a non-empty string', { threadID: String(threadID) });
+    }
+    const id = threadID.trim();
+    const attempts = Number.isInteger(options.retries) ? Math.min(Math.max(options.retries, 0), 5) + 1 : 3;
+    const baseDelayMs = Number.isInteger(options.retryDelayMs) ? options.retryDelayMs : 250;
 
-    const body = buildFormBody(session, {
-      id:     threadID,
-      manual: '0',
-      fields: 'participants,name,image,message_count,thread_type',
+    logger.debug(`Fetching thread info for ${id}`);
+
+    // `/chat/thread_info/` is a legacy endpoint that now answers 500. The
+    // Messenger AJAX endpoint below is the one the web client uses (and the one
+    // this library already uses for history).
+    let lastError = null;
+    let lastStatus = null;
+    let lastBody = '';
+
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      let res;
+      try {
+        res = await httpClient.post(THREAD_INFO_URL, buildThreadInfoForm(id), { headers: JSON_HEADERS });
+      } catch (err) {
+        lastError = err;
+        if (attempt < attempts) {
+          await sleep(baseDelayMs * 2 ** (attempt - 1));
+          continue;
+        }
+        break;
+      }
+
+      lastStatus = res.status;
+      lastBody = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
+
+      // 5xx and 429 are the transient classes worth retrying; 4xx is permanent.
+      const transient = res.status >= 500 || res.status === 429;
+      if (transient && attempt < attempts) {
+        logger.warn(`thread_info attempt ${attempt} got HTTP ${res.status}; retrying`);
+        await sleep(baseDelayMs * 2 ** (attempt - 1));
+        continue;
+      }
+
+      if (res.status >= 400) {
+        throw new ThreadInfoError(
+          `fetchThreadInfo: Facebook returned HTTP ${res.status} for thread ${id}`,
+          { threadID: id, statusCode: res.status, attempts: attempt, body: lastBody.slice(0, 300) },
+        );
+      }
+
+      const parsed = parseThreadInfoResponse(lastBody);
+      if (!parsed) {
+        throw new ThreadInfoError(
+          `fetchThreadInfo: the response for thread ${id} was not valid JSON`,
+          { threadID: id, statusCode: res.status, attempts: attempt, body: lastBody.slice(0, 300) },
+        );
+      }
+      if (parsed.error) {
+        throw new ThreadInfoError(
+          `fetchThreadInfo: Facebook rejected the lookup: ${typeof parsed.error === 'string' ? parsed.error : JSON.stringify(parsed.error).slice(0, 200)}`,
+          { threadID: id, statusCode: res.status, attempts: attempt, body: lastBody.slice(0, 300) },
+        );
+      }
+
+      const thread = (parsed.payload && Array.isArray(parsed.payload.threads)) ? parsed.payload.threads[0] : null;
+      if (!thread) {
+        throw new ThreadInfoError(
+          `fetchThreadInfo: Facebook returned no thread data for ${id}`,
+          { threadID: id, statusCode: res.status, attempts: attempt, body: lastBody.slice(0, 300) },
+        );
+      }
+
+      const participantIDs = (thread.participants ?? []).map((participant) => (
+        typeof participant === 'object' ? participant.fbid ?? participant.id ?? '' : String(participant)
+      )).filter(Boolean);
+
+      return {
+        id,
+        name: thread.name ?? '',
+        isGroup: thread.thread_type === 'GROUP',
+        participantIDs,
+        imageSrc: thread.image_src ?? thread.image?.src ?? '',
+        messageCount: thread.message_count ?? 0,
+        threadType: thread.thread_type ?? null,
+        folder: thread.folder ?? null,
+        isArchived: Boolean(thread.is_archived),
+        muteUntil: thread.mute_until ?? null,
+        attempts: attempt,
+      };
+    }
+
+    throw new ThreadInfoError(
+      `fetchThreadInfo: could not read thread ${id} after ${attempts} attempt(s)` +
+      (lastError ? `: ${lastError.message}` : ''),
+      {
+        threadID: id,
+        statusCode: lastStatus ?? undefined,
+        attempts,
+        body: lastBody ? lastBody.slice(0, 300) : undefined,
+        cause: lastError || undefined,
+      },
+    );
+  }
+
+  /**
+   * Builds the Mercury thread_info form. Facebook expects either
+   * `threads[user_fbids][0]` (one-to-one) or `threads[thread_fbids][0]` (group
+   * threads); both are sent because the two are indistinguishable by ID alone.
+   *
+   * @param {string} threadID
+   * @returns {string}
+   */
+  function buildThreadInfoForm(threadID) {
+    return buildFormBody(session, {
+      client: 'mercury',
+      [`threads[user_fbids][0]`]: threadID,
+      [`threads[thread_fbids][0]`]: threadID,
+      include_thread_info: '1',
     });
+  }
 
-    const res = await httpClient.post(
-      'https://www.facebook.com/chat/thread_info/',
-      body,
-      { headers: JSON_HEADERS }
-    );
-
-    const parsed = parseFBResponse(res.data);
-    const thread = parsed?.payload ?? {};
-
-    const participantIDs = (thread.participants ?? []).map((p) =>
-      typeof p === 'object' ? p.fbid ?? p.id ?? '' : String(p)
-    );
-
-    return {
-      id:           threadID,
-      name:         thread.name ?? '',
-      isGroup:      thread.thread_type === 'GROUP',
-      participantIDs,
-      imageSrc:     thread.image?.src ?? '',
-      messageCount: thread.message_count ?? 0,
-    };
+  /**
+   * Parses a thread_info body, tolerating the `for(;;);` prefix.
+   *
+   * @param {string} body
+   * @returns {object|null}
+   */
+  function parseThreadInfoResponse(body) {
+    try {
+      return parseFBResponse(body);
+    } catch {
+      return null;
+    }
   }
 
 
@@ -1464,7 +1682,7 @@ function createAPI(session, httpClient, logger) {
    */
   async function quoteReply(threadID, replyToMessageID, quoteText, replyBody) {
     if (typeof replyBody !== 'string' || replyBody.trim() === '') {
-      throw new TypeError('quoteReply: replyBody must be a non-empty string');
+      throw new DeliveryError('quoteReply: replyBody must be a non-empty string', { reason: 'invalid-body' });
     }
 
     logger.debug(`Sending quote-reply to message ${replyToMessageID} in thread ${threadID}`);
@@ -1473,30 +1691,13 @@ function createAPI(session, httpClient, logger) {
       ? `> ${quoteText.split('\n').join('\n> ')}\n${replyBody.trim()}`
       : replyBody.trim();
 
-    const body = buildFormBody(session, {
-      action_type:           'ma-type:user-generated-message',
-      thread_fbid:           threadID,
-      body:                  quotedBody,
-      has_attachment:        'false',
-      message_id:            generateOfflineThreadingID(),
-      replied_to_message_id: replyToMessageID,
-      client:                'mercury',
-      timestamp:             String(Date.now()),
+    const { messageID, transport } = await deliverText({
+      threadID,
+      body: quotedBody,
+      replyToMessageID,
+      label: 'quoteReply',
     });
-
-    const res = await httpClient.post(MESSENGER_SEND, body, {
-      headers: JSON_HEADERS,
-    });
-
-    const text       = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-    const msgIDMatch = text.match(/"message_id"\s*:\s*"([^"]+)"/);
-    const messageID  = msgIDMatch ? msgIDMatch[1] : null;
-
-    if (!messageID && res.status >= 400) {
-      throw new Error(`Failed to send quote-reply (HTTP ${res.status})`);
-    }
-
-    logger.debug(`Quote-reply sent. ID: ${messageID}`);
+    logger.debug(`Quote-reply sent over ${transport}, ID: ${messageID}`);
     return { messageID };
   }
 
