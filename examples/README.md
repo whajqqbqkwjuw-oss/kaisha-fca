@@ -85,6 +85,25 @@ Never commit `session.json`, `appstate.json`, `.kaisha/` or any `.enc` file.
 | `middleware.js` | Middleware pipeline |
 | `logger-fields.js` | Structured logger fields |
 
+## Universal media
+
+| Example | Purpose |
+| --- | --- |
+| `send-media.js` | Validate and send any supported file (path, URL, Buffer) with progress |
+| `media-capabilities.js` | Print every supported format, limits and converter status |
+
+## Groups administration
+
+| Example | Purpose |
+| --- | --- |
+| `group-admin.js` | Group info, rules, posts, members, permission gate and unsupported list |
+
+## Capability reporting
+
+| Example | Purpose |
+| --- | --- |
+| `unsupported-features.js` | Why Pages and Stories are unavailable, and the supported route |
+
 ## Running without an account
 
 `cache-manager.js`, `retry-manager.js`, `logger-fields.js`, `plugin-system.js`

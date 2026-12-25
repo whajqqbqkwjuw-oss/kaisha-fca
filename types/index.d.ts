@@ -459,6 +459,234 @@ export interface DownloadItem       { url: string; filename?: string; }
 
 // ─── MessengerAPI ─────────────────────────────────────────────────────────────
 
+
+// ─── Universal media ──────────────────────────────────────────────────────────
+
+/**
+ * Anything the media pipeline accepts: a local path, an http(s) URL, a Buffer,
+ * a readable stream, or an object carrying one of those plus metadata.
+ */
+export type MediaSource =
+  | string
+  | Buffer
+  | import('stream').Readable
+  | {
+      path?: string;
+      url?: string;
+      buffer?: Buffer;
+      stream?: import('stream').Readable;
+      data?: Buffer | import('stream').Readable;
+      filename?: string;
+      mimeType?: string;
+    };
+
+export type MediaCategory = 'image' | 'video' | 'audio' | 'document' | 'archive' | 'text';
+
+export interface MediaDimensions { width: number | null; height: number | null; }
+
+export interface MediaValidationResult {
+  format: string;
+  mimeType: string;
+  category: MediaCategory;
+  size: number;
+  filename: string | null;
+  complete: boolean;
+  warnings: string[];
+  image?: MediaDimensions & { animated?: boolean; frames?: number; hasAlpha?: boolean };
+  video?: MediaDimensions & { durationMs?: number | null; videoCodec?: string | null; audioCodec?: string | null; tracks?: number };
+  audio?: { durationMs?: number | null; sampleRate?: number | null; channels?: number | null };
+}
+
+export interface MediaProgressEvent {
+  filename: string;
+  uploaded: number;
+  total: number;
+  percent: number;
+}
+
+export interface PreparedMedia {
+  readonly filename: string;
+  readonly size: number;
+  readonly validation: MediaValidationResult;
+  readonly pointer: { path: string | null; buffer: Buffer | null; size: number };
+  cleanup(): Promise<void>;
+}
+
+export interface UploadedAttachment {
+  attachmentID: string;
+  attachmentType: 'image' | 'video' | 'audio' | 'file';
+  mimeType: string | null;
+  filename: string;
+  size: number;
+  attempts: number;
+}
+
+export interface SendMediaOptions {
+  caption?: string;
+  category?: MediaCategory;
+  mimeType?: string;
+  /** Opt-in conversion target format id (e.g. `'jpeg'`); never automatic. */
+  convert?: string;
+  allowMimeMismatch?: boolean;
+  onProgress?: (event: MediaProgressEvent) => void;
+}
+
+export interface UploadMediaOptions extends SendMediaOptions {}
+
+export interface SendMediaResult {
+  /** Present only when Facebook confirmed the message; otherwise the call throws. */
+  messageID: string;
+  attachments: UploadedAttachment[];
+  warnings: string[];
+}
+
+export interface MediaFormatInfo {
+  format: string;
+  mime: string;
+  category: MediaCategory;
+  extensions: string[];
+}
+
+export interface MediaCapabilities {
+  project: string;
+  formats: MediaFormatInfo[];
+  extensionsByCategory: Record<string, string[]>;
+  limits: {
+    maxBytes: Record<string, number>;
+    maxAttachmentsPerMessage: number;
+    maxDimension: number;
+    maxPixels: number;
+  };
+  conversion: { available: boolean; tool: string | null; targets: string[] };
+  rendering: Record<string, { inline: string[]; unverified: string[] } | string>;
+}
+
+export interface MediaPipeline {
+  detect(source: MediaSource, options?: { filename?: string }): Promise<{ format: string | null; mimeType: string | null; category: MediaCategory | null; candidates: string[]; complete: boolean }>;
+  matchesDeclaredType(detected: { format: string | null; mimeType: string | null; candidates: string[] }, declared: string): { matches: boolean; reason?: string };
+  validate(source: MediaSource, options?: { filename?: string; mimeType?: string; category?: MediaCategory; allowMimeMismatch?: boolean }): Promise<MediaValidationResult>;
+  prepare(source: MediaSource, options?: SendMediaOptions): Promise<PreparedMedia>;
+  prepareMany(sources: MediaSource[], options?: SendMediaOptions): Promise<PreparedMedia[]>;
+  upload(media: PreparedMedia, options?: { onProgress?: (event: MediaProgressEvent) => void }): Promise<UploadedAttachment>;
+  uploadMany(media: PreparedMedia[], options?: { onProgress?: (event: MediaProgressEvent) => void }): Promise<{ uploaded: UploadedAttachment[]; failed: { filename: string; error: Error } | null }>;
+  convert(source: MediaSource, options: { to: string; ffmpegPath?: string }): Promise<{ buffer: Buffer; from: string; to: string; mimeType: string }>;
+  capabilities(): MediaCapabilities;
+  cleanup(): Promise<void>;
+}
+
+// ─── Groups ───────────────────────────────────────────────────────────────────
+
+export interface GroupInfo {
+  groupID: string;
+  name: string | null;
+  url: string | null;
+  description: string | null;
+  privacy: string | null;
+  privacyDescription: string | null;
+  discoverability: string | null;
+  discoverabilityDescription: string | null;
+  memberCount: number | null;
+  memberCountText: string | null;
+  memberCountSource: 'graphql' | 'about-page' | null;
+  isMember: boolean;
+  viewerJoinState: string | null;
+  isAdmin: boolean;
+  subscribeStatus: string | null;
+  isPinned: boolean;
+}
+
+export interface GroupPermissions {
+  isAdmin: boolean | null;
+  isMember: boolean | null;
+  viewerJoinState: string | null;
+  /** Always null: Facebook's web payload exposes no moderator flag. */
+  isModerator: null;
+  checkedAt: number;
+}
+
+export interface GroupPost {
+  postID: string | null;
+  groupID: string | null;
+  authorID: string | null;
+  authorName: string | null;
+  body: string;
+  timestamp: number | null;
+  url: string | null;
+  reactionCount: number | null;
+  commentCount: number | null;
+  shareCount: number | null;
+  isPinned: boolean;
+}
+
+export interface GroupComment {
+  commentID: string;
+  postID: string;
+  authorID: string | null;
+  authorName: string | null;
+  body: string;
+  timestamp: number | null;
+  reactionCount: number | null;
+  replyCount: number | null;
+  isReply: boolean;
+}
+
+export interface GroupMember {
+  userID: string;
+  name: string | null;
+  url: string | null;
+  joinedText: string | null;
+  city: string | null;
+  profilePicture: string | null;
+}
+
+export interface PageInfo { endCursor: string | null; hasNextPage: boolean; }
+
+export interface GroupsAPI {
+  info(groupID: string): Promise<GroupInfo>;
+  permissions(groupID: string): Promise<GroupPermissions>;
+  rules(groupID: string): Promise<Array<{ ruleID: string; position: number | null; title: string | null; description: string | null }>>;
+  members(groupID: string, options?: { query?: string; limit?: number; cursor?: string }): Promise<GroupMember[]>;
+  posts(groupID: string, options?: { limit?: number; cursor?: string; sorting?: 'CHRONOLOGICAL' | 'TOP_POSTS' | 'RECENT_ACTIVITY' }): Promise<{ posts: GroupPost[]; pageInfo: PageInfo | null }>;
+  createPost(groupID: string, message: string): Promise<{ postID: string | null; groupID: string; body: string; url: string | null; confirmed: boolean }>;
+  editPost(postID: string, message: string, options?: { authorID?: string }): Promise<{ postID: string; body: string; confirmed: boolean }>;
+  deletePost(postID: string, options?: { authorID?: string }): Promise<{ postID: string; confirmed: boolean }>;
+  pinPost(postID: string, options: { groupID: string; authorID?: string; verifyPermissions?: boolean }): Promise<{ postID: string; pinned: boolean; permissionVerified: boolean }>;
+  unpinPost(postID: string, options: { groupID: string; authorID?: string; verifyPermissions?: boolean }): Promise<{ postID: string; pinned: boolean; permissionVerified: boolean }>;
+  comment(postID: string, message: string, options?: { replyToCommentID?: string }): Promise<{ commentID: string | null; postID: string; body: string; confirmed: boolean }>;
+  comments(postID: string, options?: { limit?: number; cursor?: string }): Promise<{ comments: GroupComment[]; pageInfo: PageInfo | null }>;
+  deleteComment(postID: string, commentID: string): Promise<{ commentID: string; postID: string; confirmed: boolean }>;
+  react(postID: string, reaction: 'LIKE' | 'LOVE' | 'HAHA' | 'WOW' | 'SAD' | 'ANGRY' | 'CARE' | string | null): Promise<{ postID: string; reaction: string | null; confirmed: boolean }>;
+  reactions(postID: string, options?: { reaction?: string }): Promise<{ users: Array<{ userID: string; name: string; url: string | null; type: string }>; pageInfo: PageInfo | null }>;
+  approveJoinRequest(groupID: string, userID: string, options?: { verifyPermissions?: boolean }): Promise<{ groupID: string; userID: string; approved: boolean; permissionVerified: boolean }>;
+  declineJoinRequest(groupID: string, userID: string, options?: { verifyPermissions?: boolean }): Promise<{ groupID: string; userID: string; declined: boolean; permissionVerified: boolean }>;
+  removeMember(groupID: string, userID: string, options?: { deletePosts?: boolean; deleteComments?: boolean; verifyPermissions?: boolean }): Promise<{ groupID: string; userID: string; removed: boolean; permissionVerified: boolean }>;
+  blockMember(groupID: string, userID: string, options?: { deletePosts?: boolean; deleteComments?: boolean; verifyPermissions?: boolean }): Promise<{ groupID: string; userID: string; blocked: boolean; permissionVerified: boolean }>;
+  invite(groupID: string, userIDs: string | string[], options?: { verifyPermissions?: boolean }): Promise<{ groupID: string; invited: string[]; permissionVerified: boolean }>;
+  updateInfo(groupID: string, settings: { name?: string; description?: string }, options?: { verifyPermissions?: boolean }): Promise<{ groupID: string; name: string | null; description: string | null; permissionVerified: boolean }>;
+  unsupported(operation: string): never;
+  readonly UNSUPPORTED: Readonly<Record<string, { reason: string; alternatives: string[] }>>;
+}
+
+// ─── Pages / Stories capability objects ───────────────────────────────────────
+
+export interface CapabilityReport {
+  supported: boolean;
+  reason: string;
+  operations: string[];
+}
+
+export interface PagesCapability {
+  availability(): CapabilityReport & { graphAPI: string };
+  unsupported(operation: string): never;
+  readonly UNSUPPORTED: Readonly<Record<string, { reason: string; graphAPIAvailable: boolean }>>;
+}
+
+export interface StoriesCapability {
+  availability(): CapabilityReport & { mediaSupport: string };
+  unsupported(operation: string): never;
+  readonly UNSUPPORTED: Readonly<Record<string, { reason: string; partial?: string }>>;
+}
+
 export interface MessengerAPI {
   sendMessage(threadID: string, message: string): Promise<SendResult>;
   sendE2EEMessage(threadID: string, message: string): Promise<SendResult>;
@@ -506,6 +734,21 @@ export interface MessengerAPI {
   fetchUserProfile(userID: string): Promise<UserProfile>;
   searchUsers(query: string, options?: { limit?: number }): Promise<SearchResult[]>;
   fetchFriendList(options?: { limit?: number }): Promise<FriendEntry[]>;
+  /**
+   * Sends media through the universal pipeline. Validates each file from its
+   * bytes and only resolves once Facebook confirms the message.
+   */
+  sendMedia(threadID: string, sources: MediaSource[] | MediaSource, options?: SendMediaOptions): Promise<SendMediaResult>;
+  /** Uploads media without sending a message. Resolves with confirmed attachment IDs. */
+  uploadMedia(sources: MediaSource[], options?: UploadMediaOptions): Promise<UploadedAttachment[]>;
+  /** Sends a sticker by its Facebook sticker ID. */
+  sendSticker(threadID: string, stickerID: string | number): Promise<SendResult>;
+  readonly groups: GroupsAPI;
+  readonly pages: PagesCapability;
+  readonly stories: StoriesCapability;
+  readonly media: MediaPipeline;
+  /** Releases any temporary files the media pipeline created. Safe at shutdown. */
+  disposeMedia(): Promise<void>;
 }
 
 // ─── Client ───────────────────────────────────────────────────────────────────
@@ -516,6 +759,10 @@ export interface KaishaClient {
   readonly session:  Session;
   readonly plugins:  PluginSystem;
   readonly health:   HealthMonitorInstance;
+  readonly media:    MediaPipeline;
+  readonly groups:   GroupsAPI;
+  readonly pages:    PagesCapability;
+  readonly stories:  StoriesCapability;
   listen():          Promise<void>;
   connectE2EE():     Promise<E2EEConnectionInfo>;
   /** Key-free E2EE readiness state; null when E2EE is disabled. */
@@ -670,6 +917,43 @@ export class RateLimitError extends NetworkError {
 
 export class ValidationError extends KaishaError {
   field ? : string;
+}
+
+export class MediaError extends KaishaError {
+  code ? : string;
+}
+
+export class UnsupportedFormatError extends MediaError {
+  format ? : string;
+}
+
+export class MediaValidationError extends MediaError {
+  field ? : string;
+}
+
+export class UploadError extends MediaError {
+  statusCode ? : number;
+  phase ? : 'spool' | 'request' | 'parse' | 'confirm';
+}
+
+/** Thrown when Facebook's GraphQL endpoint returns errors or an empty payload. */
+export class GraphQLRequestError extends KaishaError {
+  operation ? : string;
+  statusCode ? : number;
+  errors ? : Array<object>;
+}
+
+/** Thrown when an admin-only operation is attempted from a non-admin account. */
+export class PermissionError extends KaishaError {
+  operation ? : string;
+  requiredRole ? : 'admin' | 'moderator' | 'member';
+}
+
+/** Thrown for operations Facebook's web surface does not expose. */
+export class NotSupportedError extends KaishaError {
+  operation : string;
+  reason ? : string;
+  alternatives : string[];
 }
 
 // ─── Logger extension ─────────────────────────────────────────────────────────

@@ -377,12 +377,15 @@ async function resolveSource(input, { store, limits = {} }) {
       if (pointer.buffer) return pointer.buffer;
       return fs.promises.readFile(pointer.path);
     },
+    // `owned` is false for a caller-supplied path: that file belongs to the
+    // application and must never be deleted by cleanup.
+    owned: Boolean(filePath && kind !== 'path'),
     openStream() {
       if (pointer.buffer) return Readable.from(pointer.buffer);
       return fs.createReadStream(pointer.path);
     },
     async cleanup() {
-      if (pointer.path && store) store.release(pointer.path);
+      if (pointer.owned && pointer.path && store) store.release(pointer.path);
       pointer.path = null;
       pointer.buffer = null;
     },

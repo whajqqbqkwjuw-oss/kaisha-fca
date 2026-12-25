@@ -40,7 +40,7 @@ function installExitHook() {
  * @property {() => string} directory   Created temp directory.
  * @property {(prefix?: string) => string} createPath  Reserve a unique path.
  * @property {(filePath: string) => void} track        Register an external file for cleanup.
- * @property {(filePath: string) => void} release      Remove one file now (idempotent).
+ * @property {(filePath: string) => void} release      Remove one tracked file now (idempotent, never touches untracked paths).
  * @property {() => void} cleanupAll      Remove every tracked file and the directory.
  * @property {() => void} cleanupAllSync  Same, synchronous (used on exit).
  * @property {() => string[]} list        Currently tracked paths.
@@ -78,7 +78,9 @@ function createTempStore({ directory, installSignalHandlers = false } = {}) {
 
   function release(filePath) {
     const resolved = path.resolve(filePath);
-    tracked.delete(resolved);
+    // Only files the store reserved or was explicitly asked to track are ever
+    // removed. Releasing an unknown path must not delete a caller-owned file.
+    if (!tracked.delete(resolved)) return;
     try {
       fs.unlinkSync(resolved);
     } catch (err) {

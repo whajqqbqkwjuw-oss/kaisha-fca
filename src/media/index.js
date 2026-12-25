@@ -141,14 +141,75 @@ function createMediaPipeline({
     : null;
 
   /**
-   * Validates a buffer without any I/O.
+   * Validates media.
    *
-   * @param {Buffer} buffer
+   * A `Buffer` is validated synchronously with no I/O. Any other source (path,
+   * URL, stream, object) is resolved, read and validated asynchronously, so
+   * `await` the result whenever you are not passing a Buffer.
+   *
+   * @param {string|Buffer|import('stream').Readable|object} source
    * @param {object} [options]
-   * @returns {import('./validate').ValidationResult}
+   * @param {string} [options.filename]
+   * @param {string} [options.mimeType]
+   * @param {string} [options.category]
+   * @param {boolean} [options.allowMimeMismatch]
+   * @returns {import('./validate').ValidationResult|Promise<import('./validate').ValidationResult>}
    */
-  function validate(buffer, options = {}) {
-    return validateMedia(buffer, { limits: effectiveLimits, ...options });
+  function validate(source, options = {}) {
+    if (Buffer.isBuffer(source)) {
+      return validateMedia(source, { limits: effectiveLimits, ...options });
+    }
+    return withSourceBuffer(source, options, (buffer, pointer) => validateMedia(buffer, {
+      limits: effectiveLimits,
+      filename: options.filename ?? pointer.filename,
+      mimeType: options.mimeType ?? pointer.mimeType ?? '',
+      category: options.category,
+      allowMimeMismatch: options.allowMimeMismatch,
+    }));
+  }
+
+  /**
+   * Detects a source's format.
+   *
+   * A `Buffer` is sniffed synchronously; any other source is resolved and read
+   * asynchronously.
+   *
+   * @param {string|Buffer|import('stream').Readable|object} source
+   * @param {object} [options]
+   * @returns {object|Promise<object>}
+   */
+  function detect(source, options = {}) {
+    if (Buffer.isBuffer(source)) return sniff(source, options);
+    return withSourceBuffer(source, options, (buffer, pointer) => sniff(buffer, {
+      filename: options.filename ?? pointer.filename,
+    }));
+  }
+
+  /**
+   * Resolves a source, reads it into memory, runs `fn`, and always releases the
+   * temporary file.
+   *
+   * @param {string|object} source
+   * @param {object} options
+   * @param {(buffer: Buffer, pointer: object) => any} fn
+   * @returns {Promise<any>}
+   */
+  async function withSourceBuffer(source, options, fn) {
+    const maxBytes = Math.max(
+      ...Object.values(effectiveLimits.maxBytes),
+      effectiveLimits.maxAttachmentBytes || 0,
+    );
+    const pointer = await resolveSource(source, {
+      store,
+      limits: { ...effectiveLimits, maxBytes },
+    });
+    try {
+      if (options.filename) pointer.filename = options.filename;
+      const buffer = await pointer.readAll();
+      return fn(buffer, pointer);
+    } finally {
+      await pointer.cleanup();
+    }
   }
 
   /**
@@ -331,7 +392,8 @@ function createMediaPipeline({
   }
 
   return {
-    detect: sniff,
+    detect,
+    sniff,
     matchesDeclaredType,
     validate,
     prepare,

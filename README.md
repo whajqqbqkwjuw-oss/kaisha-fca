@@ -33,7 +33,9 @@ GitHub: [whajqqbqkwjuw-oss/kaisha-fca](https://github.com/whajqqbqkwjuw-oss/kais
 - [Conversation Management](#conversation-management)
 - [Group Management](#group-management)
 - [Message History & Search](#message-history--search)
+- [Groups Administration](#groups-administration-facebookcom-groups)
 - [Media](#media)
+- [Pages & Stories](#pages--stories)
 - [Cache Manager](#cache-manager)
 - [Retry Manager](#retry-manager)
 - [Request Manager](#request-manager)
@@ -229,9 +231,29 @@ process.on('SIGINT', () => { client.disconnect(); process.exit(0); });
 - Fetch message history (paginated, newest-first)
 - Search messages within a thread
 
+### Groups Administration (facebook.com groups)
+- Group info, rules, permissions and member search
+- Group feed with pagination and sorting
+- Publish, edit, delete, pin and unpin posts
+- Comments and replies, reactions, reaction lists
+- Approve / decline join requests, invite, remove, block
+- Update group name and description
+- Permission checks before privileged actions; typed `NotSupportedError` for operations the web surface lacks
+
 ### Media
 - Download attachments to disk or into memory (Buffer)
 - Fetch shared media (images, videos, files, audio)
+- **Universal media pipeline** — 43 formats detected from file signatures (not extensions)
+- Images, video, audio, documents, archives: size, MIME, truncation and corruption checks
+- Local paths, Buffers, streams and remote URLs, with streaming uploads and progress
+- Bounded retries, confirmed attachment IDs, automatic temp-file cleanup
+- Opt-in conversion (ffmpeg / ImageMagick) only when explicitly requested
+- Honest capability report: `client.media.capabilities()` lists inline vs unverified formats
+
+### Pages & Stories
+- Not reachable through the facebook.com web surface this library drives
+- `client.pages.availability()` / `client.stories.availability()` explain the gap and the supported route
+- See [docs/facebook-capabilities.md](docs/facebook-capabilities.md)
 
 ### Managers
 - **Cache Manager** — in-process, TTL-aware, LRU-bounded cache
@@ -710,6 +732,33 @@ await client.api.demoteAdmin('<threadID>', '<uid>');
 await client.api.leaveGroup('<threadID>');
 ```
 
+### Facebook Group administration
+
+`client.api.*` above manages **Messenger group chats**. For real
+facebook.com **Groups** (posts, comments, join requests), use `client.groups`:
+
+```js
+const info = await client.groups.info('<groupID>');
+// { name, description, privacy, memberCount, isAdmin, isMember, … }
+
+const { posts, pageInfo } = await client.groups.posts('<groupID>', { limit: 10 });
+
+const created = await client.groups.createPost('<groupID>', 'Hello group');
+// { postID, confirmed } — postID is null when Facebook echoes no ID
+
+await client.groups.comment(created.postID, 'First!');
+await client.groups.react(created.postID, 'LOVE');
+
+// Privileged operations verify the admin role first (PermissionError otherwise)
+await client.groups.approveJoinRequest('<groupID>', '<userID>');
+await client.groups.removeMember('<groupID>', '<userID>', { deletePosts: true });
+
+// Operations Facebook's web surface does not expose fail loudly, with a reason
+client.groups.unsupported('lockComments'); // throws NotSupportedError
+```
+
+Full reference: [docs/groups.md](docs/groups.md).
+
 ---
 
 ## Message History & Search
@@ -753,6 +802,53 @@ const media = await client.api.fetchSharedMedia('<threadID>', {
 });
 // { items: NormalisedAttachment[], total: number, hasMore: boolean }
 ```
+
+### Universal media pipeline
+
+`client.api.sendMedia` validates every file from its **bytes** (not its
+extension), uploads it as a stream, and only resolves once Facebook confirms the
+message:
+
+```js
+const { messageID, attachments, warnings } = await client.api.sendMedia(
+  '<threadID>',
+  ['./photo.heic', 'https://example.com/clip.mp4', { buffer: pngBytes, filename: 'chart.png' }],
+  { caption: 'Trip photos', onProgress: ({ percent }) => console.log(`${percent}%`) },
+);
+
+// Validate or inspect without sending
+const report = await client.media.validate('./video.mkv');
+// { format: 'mkv', category: 'video', complete: true, video: { width, height, durationMs } }
+
+// What this build supports (43 formats, limits, converters, rendering support)
+const caps = client.media.capabilities();
+
+// Opt-in conversion only — nothing is converted automatically
+await client.api.sendMedia('<threadID>', './scan.tiff', { convert: 'jpeg' });
+```
+
+Full reference: [docs/media.md](docs/media.md).
+
+---
+
+## Pages & Stories
+
+Facebook Page management and Stories publishing are **not reachable** through
+the facebook.com web endpoints this library drives: they need page-scoped
+tokens, actor switching and persisted query IDs that are not verifiable here.
+Kaisha reports that honestly instead of shipping methods that always fail:
+
+```js
+client.pages.availability();
+// { supported: false, reason: '…', operations: [...], graphAPI: 'Use the Facebook Graph API…' }
+
+client.pages.unsupported('publishPagePost');   // throws NotSupportedError with the reason
+client.stories.availability();                 // same pattern for stories
+```
+
+Page management itself is supported by the official **Facebook Graph API** with
+a Page access token. The mapping for every requested page operation is in
+[docs/facebook-capabilities.md](docs/facebook-capabilities.md).
 
 ---
 
@@ -1559,7 +1655,12 @@ kaisha-fca/
 │   ├── retry.js      # Retry Manager — exponential-backoff retry
 │   ├── request.js    # Request Manager — Facebook API façade
 │   ├── login.js      # Authentication flows (email + appstate)
-│   ├── api.js        # All MessengerAPI methods
+│   ├── api.js        # All MessengerAPI methods (Messenger + media + groups)
+│   ├── graphql.js    # Relay GraphQL client and verified operation table
+│   ├── groups.js     # Facebook Groups administration
+│   ├── pages.js      # Pages capability report (unsupported, with reasons)
+│   ├── stories.js    # Stories capability report (unsupported, with reasons)
+│   ├── media/        # Universal media pipeline (detect, validate, upload, convert)
 │   ├── secure.js     # AES-256-GCM security utilities
 │   ├── health.js     # Connection health monitor
 │   ├── upload.js     # Multipart file upload pipeline
@@ -1574,10 +1675,13 @@ kaisha-fca/
 │   └── utils.js      # Pure shared utility functions
 ├── types/
 │   └── index.d.ts    # Complete TypeScript declarations
-├── examples/         # 45+ runnable examples — one per feature
+├── examples/         # 50+ runnable examples — one per feature
 │   └── README.md     # Index of every example
 ├── docs/
-│   └── branding-audit.md  # Identity/branding audit report
+│   ├── branding-audit.md      # Identity/branding audit report
+│   ├── media.md               # Universal media pipeline reference
+│   ├── groups.md              # Groups administration reference
+│   └── facebook-capabilities.md # Supported vs unsupported Facebook features
 ├── test/             # Offline test suite (node:test)
 ├── scripts/          # Test runner, syntax checker, deploy check
 ├── .editorconfig     # Editor formatting rules

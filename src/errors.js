@@ -239,6 +239,97 @@ class UploadError extends MediaError {
   }
 }
 
+/**
+ * Thrown when Facebook's GraphQL endpoint returns errors, an unparsable body,
+ * or an unexpectedly empty payload. The mutation is *not* assumed to have
+ * happened — callers must treat this as a failure.
+ */
+class GraphQLRequestError extends KaishaError {
+  /**
+   * @param {string} message
+   * @param {object} [details={}]
+   * @param {string} [details.operation]   Friendly operation name, e.g. `CometGroupRootQuery`.
+   * @param {number} [details.statusCode]
+   * @param {Array<object>} [details.errors] Raw GraphQL error objects.
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, options);
+    /** @type {string} */
+    this.code = 'FB_GRAPHQL_ERROR';
+    /** @type {string|undefined} */
+    this.operation = details.operation;
+    /** @type {number|undefined} */
+    this.statusCode = details.statusCode;
+    /** @type {Array<object>|undefined} */
+    this.errors = details.errors;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), operation: this.operation, statusCode: this.statusCode };
+  }
+}
+
+/**
+ * Thrown when an operation is refused because the logged-in account does not
+ * have the required role (for example, a non-admin trying to approve a join
+ * request). Kaisha never retries these as a different actor.
+ */
+class PermissionError extends KaishaError {
+  /**
+   * @param {string} message
+   * @param {object} [details={}]
+   * @param {string} [details.operation]
+   * @param {string} [details.requiredRole]  'admin' | 'moderator' | 'member'
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(message, details = {}, options) {
+    super(message, options);
+    /** @type {string} */
+    this.code = 'FB_PERMISSION_DENIED';
+    /** @type {string|undefined} */
+    this.operation = details.operation;
+    /** @type {string|undefined} */
+    this.requiredRole = details.requiredRole;
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), operation: this.operation, requiredRole: this.requiredRole };
+  }
+}
+
+/**
+ * Thrown by an operation Facebook does not expose a usable web endpoint for.
+ *
+ * This is deliberately a *hard error* rather than a fallback: Kaisha never
+ * silently substitutes a different operation for one it cannot perform.
+ */
+class NotSupportedError extends KaishaError {
+  /**
+   * @param {string} operation
+   * @param {object} [details={}]
+   * @param {string} [details.reason]        Why the operation is unavailable.
+   * @param {string[]} [details.alternatives] Related operations that do work.
+   * @param {{ cause?: Error }} [options]
+   */
+  constructor(operation, details = {}, options) {
+    const reason = details.reason ? `: ${details.reason}` : '';
+    super(`${operation} is not supported${reason}`, options);
+    /** @type {string} */
+    this.code = 'FB_NOT_SUPPORTED';
+    /** @type {string} */
+    this.operation = operation;
+    /** @type {string|undefined} */
+    this.reason = details.reason;
+    /** @type {string[]} */
+    this.alternatives = details.alternatives || [];
+  }
+
+  toJSON() {
+    return { ...super.toJSON(), operation: this.operation, alternatives: this.alternatives };
+  }
+}
+
 module.exports = {
   KaishaError,
   AuthenticationError,
@@ -254,4 +345,7 @@ module.exports = {
   UnsupportedFormatError,
   MediaValidationError,
   UploadError,
+  GraphQLRequestError,
+  PermissionError,
+  NotSupportedError,
 };

@@ -36,6 +36,9 @@
     "./request": {
       "require": "./src/request.js",
       "types": "./types/index.d.ts"
+    },
+    "./media": {
+      "require": "./src/media/index.js"
     }
   },
   "scripts": {

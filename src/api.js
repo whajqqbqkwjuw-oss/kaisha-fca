@@ -13,6 +13,9 @@ const { toQueryString } = require('./utils');
 const { uploadAttachments } = require('./upload');
 const { downloadFile, downloadFiles } = require('./download');
 const { createMediaPipeline } = require('./media');
+const { createGroupsAPI } = require('./groups');
+const { createPagesAPI } = require('./pages');
+const { createStoriesAPI } = require('./stories');
 const { UploadError, MediaValidationError } = require('./errors');
 
 const GRAPH_API_BASE  = 'https://www.facebook.com/api/graphql/';
@@ -2067,6 +2070,26 @@ function createAPI(session, httpClient, logger) {
   }
 
   /**
+   * Facebook Groups administration (posts, comments, reactions, membership,
+   * group settings) through the web GraphQL surface.
+   *
+   * @type {ReturnType<typeof createGroupsAPI>}
+   */
+  const groups = createGroupsAPI({ session, httpClient, logger });
+
+  /**
+   * Pages capability object. Facebook Page management is not reachable through
+   * the web GraphQL surface this library drives; see src/pages.js.
+   */
+  const pages = createPagesAPI();
+
+  /**
+   * Stories capability object. The story composer/viewer doc IDs are not
+   * verified in this project; see src/stories.js.
+   */
+  const stories = createStoriesAPI();
+
+  /**
    * Universal media pipeline bound to this session. Detects formats from file
    * signatures, validates size/structure, and streams uploads with retries.
    *
@@ -2304,8 +2327,11 @@ function createAPI(session, httpClient, logger) {
    * @property {function} sendMedia
    * @property {function} sendSticker
    * @property {object}   media   Universal media pipeline (detect/validate/prepare/upload/convert/capabilities)
+   * @property {object}   groups  Groups administration API
+   * @property {object}   pages   Pages capability object (page management is not supported)
+   * @property {object}   stories Stories capability object (story publishing is not supported)
    */
-  return {
+  const api = {
     fetchSyncSequenceId,
     sendMessage,
     replyMessage,
@@ -2354,10 +2380,37 @@ function createAPI(session, httpClient, logger) {
     uploadMedia,
     sendMedia,
     sendSticker,
-    get media() {
-      return getMedia();
-    },
+    groups,
+    pages,
+    stories,
   };
+
+  // `media` is a lazily-built pipeline, so it is attached as a non-enumerable
+  // getter: spreading or wrapping the API (see plugins.wrapAPI) must not force
+  // the pipeline — and its temp directory — into existence. src/index.js
+  // re-exposes it as an enumerable getter on the client.
+  Object.defineProperty(api, 'media', {
+    get: getMedia,
+    enumerable: false,
+    configurable: true,
+  });
+
+  /**
+   * Releases the media pipeline's temporary files if (and only if) it was ever
+   * used. Safe to call at shutdown; it never creates the pipeline.
+   *
+   * @returns {Promise<void>}
+   */
+  Object.defineProperty(api, 'disposeMedia', {
+    value: async () => {
+      if (!mediaPipeline) return;
+      await mediaPipeline.cleanup();
+    },
+    enumerable: false,
+    configurable: true,
+  });
+
+  return api;
 }
 
 module.exports = { createAPI };

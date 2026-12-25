@@ -6,6 +6,60 @@ Versioning: [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased] — Universal media, Groups administration, honest capability reporting
+
+### Added
+- **Universal media pipeline** (`src/media/`): 43 formats detected from file
+  signatures (`mime.js`, `detect.js`), structural inspectors for images, video
+  and audio (`image.js`, `video.js`, `audio.js`), a five-stage validation
+  pipeline (`validate.js`), a temporary-file store (`cleanup.js`), source
+  resolution for paths, Buffers, streams and remote URLs (`sources.js`),
+  streaming multipart uploads with progress and bounded retries (`upload.js`),
+  opt-in conversion via ffmpeg/ImageMagick (`conversion.js`) and the
+  `createMediaPipeline()` facade (`index.js`).
+- `client.api.sendMedia(threadID, sources, options)` — validated, streamed,
+  confirmed-before-success multi-attachment sending.
+- `client.api.uploadMedia(sources, options)` — upload without sending.
+- `client.api.sendSticker(threadID, stickerID)` — stickers sent by ID.
+- `client.media` — `detect`, `validate`, `prepare`, `prepareMany`, `upload`,
+  `uploadMany`, `convert`, `capabilities()`.
+- **Groups administration** (`src/groups.js`) via the Relay GraphQL client
+  (`src/graphql.js`): group info, permissions, rules, member search, feed with
+  paging, publish/edit/delete/pin/unpin posts, comments and replies, reactions
+  and reaction lists, join-request approval/decline, invite, remove, block, and
+  name/description updates.
+- Permission gating for privileged group operations: `PermissionError` when the
+  account is not an admin; `permissionVerified: false` when Facebook exposes no
+  admin flag. `permissions().isModerator` is `null` because Facebook does not
+  expose it.
+- Honest capability objects for **Pages** (`src/pages.js`) and **Stories**
+  (`src/stories.js`): `availability()` and `unsupported(operation)` explain why
+  each operation cannot be served by the web surface and point at the Graph API.
+- New typed errors: `GraphQLRequestError`, `PermissionError`,
+  `NotSupportedError`.
+- New package export `kaisha-fca/media`; new root exports `createMediaPipeline`,
+  `mediaFormats`, `detectMedia`, `validateMedia`.
+- Documentation: `docs/media.md`, `docs/groups.md`,
+  `docs/facebook-capabilities.md`; examples `send-media.js`,
+  `media-capabilities.js`, `group-admin.js`, `unsupported-features.js`.
+- Tests: `media-detect`, `media-validate`, `media-sources`, `media-upload`,
+  `media-conversion`, `media-api`, `graphql`, `groups`, `pages-stories`
+  (105 new cases).
+
+### Fixed
+- Retry backoff no longer `unref()`s its timer, so an awaited retry cannot be
+  abandoned when nothing else holds the event loop open.
+- The temporary store registers itself only after construction (previously it
+  referenced the store before initialisation).
+- `parseCount()` no longer reads the "m" of "members" as a "millions" suffix
+  (`"12,345 members"` → `12345`, not `12345000000`).
+- `stsd` sample-entry fourcc is read at the correct payload offset, restoring
+  video codec detection.
+
+### Changed
+- `src/api.js` builds its media pipeline lazily and tolerates a logger without
+  `child()`, preserving backward compatibility for custom loggers and tests.
+
 ## [Unreleased] — Kaisha FCA identity, author metadata and Render deployment
 
 ### Added

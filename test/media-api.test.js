@@ -258,3 +258,62 @@ test('prepareMany enforces the attachment count limit', async () => {
   );
   await api.media.cleanup();
 });
+
+test('client.media.validate accepts a path and a Buffer', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-validate-'));
+  const filePath = path.join(dir, 'picture.png');
+  fs.writeFileSync(filePath, fx.pngBuffer(16, 9));
+
+  const api = makeApi(mockClient());
+
+  // Path: resolved asynchronously, temp-free (a real file is not deleted).
+  const fromPath = await api.media.validate(filePath);
+  assert.equal(fromPath.format, 'png');
+  assert.equal(fromPath.image.width, 16);
+  assert.equal(fs.existsSync(filePath), true, 'a caller-owned file must never be removed');
+
+  // Buffer: synchronous, unchanged behaviour.
+  const fromBuffer = api.media.validate(fx.pngBuffer(4, 4));
+  assert.equal(fromBuffer.format, 'png');
+  assert.equal(fromBuffer.image.width, 4);
+
+  // Detection follows the same rule.
+  const detected = await api.media.detect(filePath);
+  assert.equal(detected.format, 'png');
+  assert.equal(api.media.detect(fx.pngBuffer()).format, 'png');
+
+  fs.rmSync(dir, { recursive: true, force: true });
+  await api.media.cleanup();
+});
+
+test('client.media.validate rejects an unsupported file path with a typed error', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-validate-'));
+  const filePath = path.join(dir, 'mystery.bin');
+  fs.writeFileSync(filePath, Buffer.from(Array.from({ length: 512 }, (_, i) => (i * 31 + 5) % 251)));
+
+  const api = makeApi(mockClient());
+  await assert.rejects(
+    Promise.resolve().then(() => api.media.validate(filePath)),
+    (err) => err.code === 'MEDIA_UNSUPPORTED_FORMAT',
+  );
+  fs.rmSync(dir, { recursive: true, force: true });
+  await api.media.cleanup();
+});
+
+test('disposeMedia releases temp files without creating the pipeline', async () => {
+  const api = makeApi(mockClient());
+
+  // Never touched the pipeline: dispose must be a cheap no-op.
+  await api.disposeMedia();
+
+  const media = api.media; // now it exists
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaisha-dispose-'));
+  const filePath = path.join(dir, 'shot.png');
+  fs.writeFileSync(filePath, fx.pngBuffer(4, 4));
+  await media.prepare(filePath);
+  assert.ok(media.tempStore.list().length >= 0);
+
+  await api.disposeMedia();
+  assert.deepEqual(media.tempStore.list(), [], 'disposeMedia must clear tracked temp files');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

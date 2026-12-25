@@ -50,8 +50,21 @@ test('a local path resolves with its real size and basename', async () => {
   assert.equal(pointer.size, png.length);
   assert.equal(pointer.path, path.resolve(file));
   assert.deepEqual(await pointer.readAll(), png);
+  assert.equal(pointer.owned, false, 'a caller-supplied file is not owned by the pipeline');
   await pointer.cleanup();
+  assert.equal(fs.existsSync(file), true, 'cleanup must never delete a caller-owned file');
   await store.cleanupAll();
+});
+
+test('releasing an untracked path never deletes the file', async () => {
+  const dir = makeTempDir();
+  const file = path.join(dir, 'keep-me.png');
+  fs.writeFileSync(file, fx.pngBuffer());
+  const store = createTempStore({ directory: dir });
+  store.release(file);
+  assert.equal(fs.existsSync(file), true);
+  await store.cleanupAll();
+  assert.equal(fs.existsSync(file), true, 'cleanupAll must only touch tracked files');
 });
 
 test('a missing path fails with MEDIA_SOURCE_NOT_FOUND', async () => {

@@ -20,6 +20,10 @@ const { loginWithCredentials, loginWithAppState } = require('./login');
 const { createMqttManager } = require('./mqtt');
 const { createE2EEAdapter } = require('./e2ee/adapter');
 const { createAPI } = require('./api');
+const { createMediaPipeline } = require('./media');
+const mediaMime = require('./media/mime');
+const mediaDetect = require('./media/detect');
+const mediaValidate = require('./media/validate');
 const { attachListener } = require('./listener');
 const { KaishaEventEmitter } = require('./events');
 const { createPluginSystem } = require('./plugins');
@@ -42,6 +46,10 @@ const errors = require('./errors');
  * @typedef {object} KaishaClient
  * @property {KaishaEventEmitter}                   events
  * @property {import('./api').MessengerAPI}          api
+ * @property {ReturnType<import('./media').createMediaPipeline>} media
+ * @property {ReturnType<import('./groups').createGroupsAPI>} groups
+ * @property {ReturnType<import('./pages').createPagesAPI>}   pages
+ * @property {ReturnType<import('./stories').createStoriesAPI>} stories
  * @property {import('./session').Session}           session
  * @property {import('./plugins').PluginSystem}      plugins
  * @property {import('./health').HealthMonitorInstance} health
@@ -181,6 +189,14 @@ async function login(credentials, configOverrides = {}) {
   };
 
   const api = pluginSystem.wrapAPI(rawAPI);
+
+  // The media pipeline is built on first access (it owns a temp directory), so
+  // it is forwarded with a getter rather than copied into the wrapped API.
+  Object.defineProperty(api, 'media', {
+    get: () => rawAPI.media,
+    enumerable: true,
+    configurable: true,
+  });
 
   function forwardE2EEEvent(err, event) {
     if (err) {
@@ -523,6 +539,10 @@ async function login(credentials, configOverrides = {}) {
     mqttManager.disconnect();
     requestManager.clearCache();
     emitter.removeAllListeners();
+    // Release media temp files if the pipeline was used; never creates it.
+    Promise.resolve()
+      .then(() => rawAPI.disposeMedia())
+      .catch((err) => logger.warn(`media cleanup on disconnect failed: ${err.message}`));
     logger.info('Kaisha FCA client disconnected');
   }
 
@@ -539,6 +559,13 @@ async function login(credentials, configOverrides = {}) {
   const client = {
     events: emitter,
     api,
+    get media() {
+      return api.media;
+    },
+    disposeMedia: () => rawAPI.disposeMedia(),
+    groups: api.groups,
+    pages: api.pages,
+    stories: api.stories,
     session,
     plugins: pluginSystem,
     health: healthMonitor,
@@ -576,6 +603,11 @@ module.exports = {
   restoreSession,
   // Logger
   createLogger,
+  // Media (usable without a session: detection, validation, format registry)
+  createMediaPipeline,
+  mediaFormats: mediaMime.listFormats,
+  detectMedia: mediaDetect.sniff,
+  validateMedia: mediaValidate.validateMedia,
   // Typed errors
   ...errors,
 };
