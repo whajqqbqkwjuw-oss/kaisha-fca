@@ -30,6 +30,7 @@ const { createScheduler } = require('./scheduler');
 const { createAutomationManager } = require('./manager');
 const { createBackupService } = require('./backup');
 const { createCommandHandler } = require('./commands');
+const { createAutomationClient } = require('./events');
 const registry = require('./registry');
 const moderation = require('./moderation');
 
@@ -94,7 +95,7 @@ function createAutomationSystem({ client, logger, options = {} } = {}) {
   });
 
   const manager = createAutomationManager({
-    client,
+    client: createAutomationClient(client, log),
     store,
     backup,
     scheduler,
