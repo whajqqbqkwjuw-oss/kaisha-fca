@@ -25,6 +25,7 @@ const mediaMime = require('./media/mime');
 const mediaDetect = require('./media/detect');
 const mediaValidate = require('./media/validate');
 const { attachListener } = require('./listener');
+const { attachGroupDeltaListener } = require('./group-deltas');
 const { createAutomationSystem } = require('./automation');
 const { KaishaEventEmitter } = require('./events');
 const { createPluginSystem } = require('./plugins');
@@ -391,6 +392,7 @@ async function login(credentials, configOverrides = {}) {
   });
 
   attachListener(mqttManager, emitter, session.data.userID, logger.child('Listener'));
+  attachGroupDeltaListener(mqttManager, emitter, logger.child('Listener'));
 
   // ── Auto-read ─────────────────────────────────────────────────────────────
   if (cfg.autoRead || cfg.autoSeen) {
@@ -550,7 +552,13 @@ async function login(credentials, configOverrides = {}) {
     return listenPromise;
   }
 
-  async function disconnect() {
+  /**
+   * @param {object} options
+   * @param {boolean} options.keepListeners  True during a reconnect, so the
+   *   application's event subscriptions survive.
+   * @returns {Promise<void>}
+   */
+  async function teardown({ keepListeners }) {
     shuttingDown = true;
     listenPromise = null;
     if (e2eeReconnectTimer) clearTimeout(e2eeReconnectTimer);
@@ -575,7 +583,7 @@ async function login(credentials, configOverrides = {}) {
         logger.warn(`automation: shutdown failed: ${err.message}`);
       }
     }
-    emitter.removeAllListeners();
+    if (!keepListeners) emitter.removeAllListeners();
     // Release media temp files if the pipeline was used; never creates it.
     Promise.resolve()
       .then(() => rawAPI.disposeMedia())
@@ -583,15 +591,20 @@ async function login(credentials, configOverrides = {}) {
     logger.info('Kaisha FCA client disconnected');
   }
 
+  /** @returns {Promise<void>} */
+  function disconnect() {
+    return teardown({ keepListeners: false });
+  }
+
   /**
-   * Performs a full reconnect: the current connection, listeners and automation
-   * timers are torn down, then `listen()` is started again. Used by the
-   * `autoreconnect` automation; safe to call by hand as well.
+   * Performs a full reconnect: the current connection and automation timers are
+   * torn down, then `listen()` is started again. Application event listeners are
+   * kept. Used by the `autoreconnect` automation; safe to call by hand as well.
    *
    * @returns {Promise<void>}
    */
   async function reconnect() {
-    await disconnect();
+    await teardown({ keepListeners: true });
     return listen();
   }
 
