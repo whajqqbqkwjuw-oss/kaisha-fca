@@ -58,6 +58,13 @@ const LS_VERSION_ID = '28546705091657348';
 const TASK_LABEL_TEXT = '46';
 
 /**
+ * Task label the web client uses when editing a message it already sent.
+ * Captured from a live client; the payload is `{ message_id, text }` and the
+ * queue name is `edit_message`.
+ */
+const TASK_LABEL_EDIT = '742';
+
+/**
  * Builds `reply_metadata` exactly as the web client sends it. `null` when the
  * message is not a reply — callers must omit the property entirely.
  *
@@ -106,6 +113,42 @@ function buildTextTask({ threadID, text, otid, replyToMessageID }) {
     task_id: 0,
     failure_count: null,
   };
+}
+
+/**
+ * Builds a task for an arbitrary LightSpeed label.
+ *
+ * @param {object} params
+ * @param {string} params.label
+ * @param {object} params.payload  Serialised into the task's `payload` string.
+ * @param {string} params.queueName
+ * @returns {object}
+ */
+function buildTask({ label, payload, queueName }) {
+  return {
+    label: String(label),
+    payload: JSON.stringify(payload),
+    queue_name: String(queueName),
+    task_id: 0,
+    failure_count: null,
+  };
+}
+
+/**
+ * Builds the `/ls_req` task that edits an already-sent message.
+ *
+ * The web client edits through the same LightSpeed queue as sends, with label
+ * `742` and the queue name `edit_message`.
+ *
+ * @param {{ messageID: string, text: string }} params
+ * @returns {object}
+ */
+function buildEditTask({ messageID, text }) {
+  return buildTask({
+    label: TASK_LABEL_EDIT,
+    payload: { message_id: String(messageID), text: String(text) },
+    queueName: 'edit_message',
+  });
 }
 
 /**
@@ -165,6 +208,16 @@ function classifyResponse(frame) {
   if (payload.includes('forceWebClientRefresh')) {
     return { status: 'stale-client' };
   }
+  // Facebook also reports task failures out-of-band: the frame itself is
+  // marked unsuccessful (or carries an error code) while the payload has no
+  // recognisable marker. Treating those as "pending" would make an awaited
+  // edit wait for the timeout and then report the wrong reason.
+  if (parsed.success === false || parsed.errorCode || parsed.errorMessage) {
+    const detail = parsed.errorMessage
+      ? String(parsed.errorMessage)
+      : `Facebook rejected the task (errorCode ${parsed.errorCode ?? 'unknown'})`;
+    return { status: 'error', detail };
+  }
   return { status: 'pending' };
 }
 
@@ -195,36 +248,31 @@ function createLightSpeedSender({ mqtt, logger, timeoutMs = 30_000 } = {}) {
   }
 
   /**
-   * Sends a text message (optionally as a reply) over LightSpeed.
+   * Publishes one task to `/ls_req` and waits for the matching `/ls_resp`
+   * frame.
+   *
+   * `interpret` receives the classified frame (see `classifyResponse`) and
+   * returns `{ done, result?, error? }`; returning `done: false` keeps waiting.
+   * One listener per request is installed and removed in `cleanup()`, so a
+   * long-lived client never accumulates `/ls_resp` listeners.
    *
    * @param {object} params
-   * @param {string} params.threadID
-   * @param {string} params.text
-   * @param {string} [params.otid]              Defaults to a fresh offline threading ID.
-   * @param {string|null} [params.replyToMessageID]
-   * @returns {Promise<{messageID: string, threadID: string, timestamp: number, transport: 'lightspeed'}>}
+   * @param {object} params.task
+   * @param {(classified: object) => {done: boolean, result?: any, error?: Error}} params.interpret
+   * @param {string} params.label  Used in logs and error messages.
+   * @returns {Promise<any>}
    */
-  async function sendText({ threadID, text, otid, replyToMessageID = null }) {
-    if (typeof threadID !== 'string' || threadID.trim() === '') {
-      throw new ValidationError('sendText: threadID must be a non-empty string', { field: 'threadID' });
-    }
-    if (typeof text !== 'string') {
-      throw new ValidationError('sendText: text must be a string', { field: 'text' });
-    }
-    if (replyToMessageID != null && (typeof replyToMessageID !== 'string' || replyToMessageID.trim() === '')) {
-      throw new ValidationError('sendText: replyToMessageID must be a non-empty string when provided', { field: 'replyToMessageID' });
-    }
+  function publishAndWait({ task, interpret, label }) {
     if (!isAvailable()) {
-      throw new DeliveryError('LightSpeed requires an active MQTT connection; call listen() first or use the legacy transport', {
-        transport: 'lightspeed',
-        reason: 'not-connected',
-      });
+      return Promise.reject(new DeliveryError(
+        'LightSpeed requires an active MQTT connection; call listen() first or use the legacy transport',
+        { transport: 'lightspeed', reason: 'not-connected' },
+      ));
     }
 
     requestCounter += 1;
     const requestID = requestCounter;
-    const epochID = String(otid || Date.now()).padEnd(1, '0');
-    const task = buildTextTask({ threadID, text, otid: epochID, replyToMessageID });
+    const epochID = String(Date.now());
     const envelope = buildRequest({ task, epochID, requestID });
 
     return new Promise((resolve, reject) => {
@@ -260,37 +308,20 @@ function createLightSpeedSender({ mqtt, logger, timeoutMs = 30_000 } = {}) {
         }
         if (!frame || Number(frame.request_id) !== requestID) return;
 
-        const result = classifyResponse(frame);
-        if (result.status === 'pending') return; // intermediate frame for this request
-
-        if (result.status === 'ok') {
-          log.debug(`LightSpeed send ok: ${result.messageID}`);
-          finish(null, {
-            messageID: result.messageID,
-            threadID: String(threadID),
-            timestamp: Date.now(),
+        let outcome;
+        try {
+          outcome = interpret(classifyResponse(frame));
+        } catch (err) {
+          finish(new DeliveryError(`${label}: ${err.message}`, {
             transport: 'lightspeed',
-          });
+            reason: 'interpret-failed',
+            cause: err,
+          }));
           return;
         }
-        if (result.status === 'e2ee') {
-          finish(new DeliveryError(
-            `Thread ${threadID} requires end-to-end encryption; the plaintext transport cannot deliver this message`,
-            { transport: 'lightspeed', reason: 'e2ee-required', e2eeRequired: true },
-          ));
-          return;
-        }
-        if (result.status === 'stale-client') {
-          finish(new DeliveryError(
-            `Facebook rejected the LightSpeed client version (${LS_VERSION_ID}); it needs updating`,
-            { transport: 'lightspeed', reason: 'stale-client-version' },
-          ));
-          return;
-        }
-        finish(new DeliveryError(result.detail || 'Facebook rejected the message', {
-          transport: 'lightspeed',
-          reason: 'rejected',
-        }));
+        if (!outcome || outcome.done === false) return;
+        if (outcome.error) finish(outcome.error);
+        else finish(null, outcome.result);
       }
 
       // Deliberately not unref'd: an awaited send must keep the process alive
@@ -298,7 +329,7 @@ function createLightSpeedSender({ mqtt, logger, timeoutMs = 30_000 } = {}) {
       // exit with the outcome unknown.
       timer = setTimeout(() => {
         finish(new DeliveryError(
-          `Timed out after ${timeoutMs} ms waiting for Facebook to confirm the message`,
+          `Timed out after ${timeoutMs} ms waiting for Facebook to confirm ${label}`,
           { transport: 'lightspeed', reason: 'timeout' },
         ));
       }, timeoutMs);
@@ -317,13 +348,147 @@ function createLightSpeedSender({ mqtt, logger, timeoutMs = 30_000 } = {}) {
     });
   }
 
-  return { sendText, isAvailable, LS_VERSION_ID };
+  /**
+   * Sends a text message (optionally as a reply) over LightSpeed.
+   *
+   * @param {object} params
+   * @param {string} params.threadID
+   * @param {string} params.text
+   * @param {string} [params.otid]              Defaults to a fresh offline threading ID.
+   * @param {string|null} [params.replyToMessageID]
+   * @returns {Promise<{messageID: string, threadID: string, timestamp: number, transport: 'lightspeed'}>}
+   */
+  async function sendText({ threadID, text, otid, replyToMessageID = null }) {
+    if (typeof threadID !== 'string' || threadID.trim() === '') {
+      throw new ValidationError('sendText: threadID must be a non-empty string', { field: 'threadID' });
+    }
+    if (typeof text !== 'string') {
+      throw new ValidationError('sendText: text must be a string', { field: 'text' });
+    }
+    if (replyToMessageID != null && (typeof replyToMessageID !== 'string' || replyToMessageID.trim() === '')) {
+      throw new ValidationError('sendText: replyToMessageID must be a non-empty string when provided', { field: 'replyToMessageID' });
+    }
+
+    const epochID = String(otid || Date.now()).padEnd(1, '0');
+    const task = buildTextTask({ threadID, text, otid: epochID, replyToMessageID });
+
+    return publishAndWait({
+      task,
+      label: `send to ${threadID}`,
+      interpret: (result) => {
+        if (result.status === 'ok') {
+          log.debug(`LightSpeed send ok: ${result.messageID}`);
+          return {
+            done: true,
+            result: {
+              messageID: result.messageID,
+              threadID: String(threadID),
+              timestamp: Date.now(),
+              transport: 'lightspeed',
+            },
+          };
+        }
+        if (result.status === 'e2ee') {
+          return {
+            done: true,
+            error: new DeliveryError(
+              `Thread ${threadID} requires end-to-end encryption; the plaintext transport cannot deliver this message`,
+              { transport: 'lightspeed', reason: 'e2ee-required', e2eeRequired: true },
+            ),
+          };
+        }
+        if (result.status === 'stale-client') {
+          return {
+            done: true,
+            error: new DeliveryError(
+              `Facebook rejected the LightSpeed client version (${LS_VERSION_ID}); it needs updating`,
+              { transport: 'lightspeed', reason: 'stale-client-version' },
+            ),
+          };
+        }
+        if (result.status === 'error') {
+          return {
+            done: true,
+            error: new DeliveryError(result.detail || 'Facebook rejected the message', {
+              transport: 'lightspeed',
+              reason: 'rejected',
+            }),
+          };
+        }
+        return { done: false };
+      },
+    });
+  }
+
+  /**
+   * Edits a message this account already sent.
+   *
+   * Facebook acknowledges an edit task on `/ls_resp`; the frame does not carry a
+   * message ID, so a matching frame that is not one of the known failure markers
+   * counts as "Facebook accepted the edit". Anything else (a failure marker, a
+   * timeout, or no MQTT connection) throws a `DeliveryError` — an edit is never
+   * reported as done on silence.
+   *
+   * @param {{ messageID: string, text: string }} params
+   * @returns {Promise<{messageID: string, text: string, transport: 'lightspeed', acknowledged: true}>}
+   */
+  async function editMessage({ messageID, text }) {
+    if (typeof messageID !== 'string' || messageID.trim() === '') {
+      throw new ValidationError('editMessage: messageID must be a non-empty string', { field: 'messageID' });
+    }
+    if (typeof text !== 'string' || text.trim() === '') {
+      throw new ValidationError('editMessage: text must be a non-empty string', { field: 'text' });
+    }
+
+    const task = buildEditTask({ messageID, text });
+    return publishAndWait({
+      task,
+      label: `edit ${messageID}`,
+      interpret: (result) => {
+        if (result.status === 'e2ee') {
+          return {
+            done: true,
+            error: new DeliveryError(
+              'Edits are not supported on end-to-end encrypted threads by this client',
+              { transport: 'lightspeed', reason: 'e2ee-required', e2eeRequired: true },
+            ),
+          };
+        }
+        if (result.status === 'stale-client') {
+          return {
+            done: true,
+            error: new DeliveryError(
+              `Facebook rejected the LightSpeed client version (${LS_VERSION_ID}); it needs updating`,
+              { transport: 'lightspeed', reason: 'stale-client-version' },
+            ),
+          };
+        }
+        if (result.status === 'error') {
+          return {
+            done: true,
+            error: new DeliveryError(result.detail || 'Facebook rejected the edit', {
+              transport: 'lightspeed',
+              reason: 'rejected',
+            }),
+          };
+        }
+        return {
+          done: true,
+          result: { messageID: String(messageID), text: String(text), transport: 'lightspeed', acknowledged: true },
+        };
+      },
+    });
+  }
+
+  return { sendText, editMessage, isAvailable, LS_VERSION_ID };
 }
 
 module.exports = {
   createLightSpeedSender,
   buildReplyMetadata,
   buildTextTask,
+  buildTask,
+  buildEditTask,
   buildRequest,
   classifyResponse,
   LS_REQ_TOPIC,
@@ -331,4 +496,5 @@ module.exports = {
   LS_APP_ID,
   LS_VERSION_ID,
   TASK_LABEL_TEXT,
+  TASK_LABEL_EDIT,
 };

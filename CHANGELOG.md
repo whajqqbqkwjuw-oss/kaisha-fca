@@ -6,6 +6,52 @@ Versioning: [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased] — Bot compatibility, message editing and profile capabilities
+
+### Added
+- **Bot compatibility layer** (`src/compat.js`, applied to every `client.api` by
+  `login()` and exported as `applyCompatibilityLayer`): GoatBot/ws3-fca calling
+  conventions — `sendMessage(payload, threadID, cb, replyTo, isGroup)` and the
+  native order, optional trailing callbacks on every native method, and the
+  aliases bots look for (`getThreadInfo`, `getUserInfo`, `getUserID`,
+  `getCurrentUserID`, `getThreadList`, `markRead`, `unsend`, `setNickname`,
+  `setMessageReaction`, `addUserToGroup`, `removeUserFromGroup`,
+  `sendTypingIndicator`/`sendTypingIndicatorV2`, `setBio`/`updateBio`/
+  `setProfileBio`).
+- `api.editMessage(text, messageID)` — edits a sent message through Facebook's
+  LightSpeed `edit_message` queue (label `742`) and resolves only on the ack;
+  E2EE threads and stale-client rejections raise typed `DeliveryError`s.
+- `api.setBio(bio)` — `ProfileCometSetBioMutation` (`2725043627607610`),
+  101-character cap, read-back reported as `verified: true/false`.
+- `api.setPostReaction(postID, reaction)` — reacts to any post ID through
+  `groups.react()` and the `CometUFIFeedbackReactMutation` operation.
+- `api.createPost({ body, url, baseState, groupID })` — group posts reuse the
+  verified composer payload; timeline posts use a derived `createProfilePost`
+  payload and throw when Facebook returns no story URL instead of claiming
+  success. Attachments are rejected (composer upload flow is unverified).
+- `api.getUserID(query)` — typeahead user search returning the first numeric ID.
+- `groups.createTimelinePost(message, { baseState })` and `groups.setBio(bio)`.
+- `applyCompatibilityLayer` is a public export; `__compat` (non-enumerable) lets
+  the client re-attach the message→thread cache listener after a disconnect.
+- `docs/bot-compatibility.md`: calling-style matrix, alias table, the
+  KaishaBotV3 command audit, deliberate non-aliases and the adapter change the
+  bot itself needs.
+- `test/compat.test.js`, `test/social-api.test.js`, plus timeline/bio cases in
+  `test/groups.test.js` (28 new tests).
+
+### Changed
+- `reactToMessage` accepts the `(messageID, reaction)` shorthand; `thread_fbid`
+  is only sent when the thread is known.
+- `classifyResponse` treats a LightSpeed frame marked unsuccessful (or carrying
+  an error code) as a failure, so an awaited edit fails with the real reason
+  instead of timing out.
+- `disconnect()` re-attaches the compatibility listener after clearing the
+  emitter, keeping listener counts stable across reconnect cycles.
+- Type declarations cover both `sendMessage` signatures, the new capabilities
+  and every alias (`CompatMessagePayload`, `CompatThreadInfo`, `CompatUserInfo`).
+
+---
+
 ## [Unreleased] — Automation system
 
 ### Added

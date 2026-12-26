@@ -93,6 +93,13 @@ const OPERATIONS = Object.freeze({
   postComments:         { friendlyName: 'CommentsListComponentsPaginationQuery', docID: '38580553541588665' },
   deleteComment:        { friendlyName: 'useCometUFIDeleteCommentMutation', docID: '27386493047638332' },
   setPostReaction:      { friendlyName: 'CometUFIFeedbackReactMutation', docID: '27646120298312844' },
+  // Timeline posting and the profile bio mutation. The friendly names are the
+  // ones Facebook's own bundles send; the doc IDs come from public FCA/OpenAPI
+  // references that were captured from live clients. They are exercised against
+  // mocks only in this project (see docs/automation-matrix.md), and a stale ID
+  // surfaces as a GraphQL error instead of a fabricated success.
+  createProfilePost:    { friendlyName: 'ComposerStoryCreateMutation', docID: '25879074401770690' },
+  setProfileBio:        { friendlyName: 'ProfileCometSetBioMutation', docID: '2725043627607610' },
   postReactions:        { friendlyName: 'CometUFIReactionsDialogQuery', docID: '28316088138022831' },
   approveJoinRequest:   { friendlyName: 'GroupsCometApprovePendingMemberMutation', docID: '28385045111162926' },
   declineJoinRequest:   { friendlyName: 'GroupsCometDeclinePendingMemberMutation', docID: '37337945279154076' },

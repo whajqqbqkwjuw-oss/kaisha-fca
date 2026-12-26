@@ -33,6 +33,7 @@ GitHub: [whajqqbqkwjuw-oss/kaisha-fca](https://github.com/whajqqbqkwjuw-oss/kais
 - [Conversation Management](#conversation-management)
 - [Group Management](#group-management)
 - [Message History & Search](#message-history--search)
+- [Bot Compatibility](#bot-compatibility)
 - [Groups Administration](#groups-administration-facebookcom-groups)
 - [Automation System](#automation-system)
 - [Media](#media)
@@ -778,6 +779,54 @@ const page2 = await client.api.fetchMessageHistory('<threadID>', {
 // Search within a thread
 const msgs = await client.api.searchMessages('<threadID>', 'hello', { limit: 20 });
 ```
+
+---
+
+## Bot Compatibility
+
+`client.api` answers to the calling conventions Messenger bot frameworks use
+(GoatBot v2, ws3-fca derivatives, NexusFCA-style bots) **in addition to** the
+native promise API. Native signatures are unchanged, so existing code keeps
+working.
+
+```js
+// native
+await client.api.sendMessage(threadID, 'hello');
+
+// bot style: payload + callback + reply + group flag
+client.api.sendMessage(
+  { body: 'hello', attachment: fs.createReadStream('photo.jpg') },
+  threadID,
+  (err, info) => { if (err) console.error(err); },
+  replyToMessageID,
+  false,
+);
+
+// aliases bots look for
+const thread = await client.api.getThreadInfo(threadID);   // + threadName, adminIDs
+const users  = await client.api.getUserInfo(senderID);     // map keyed by user ID
+await client.api.setMessageReaction('❤', messageID);
+await client.api.setNickname('Kalibo', threadID, userID);
+await client.api.addUserToGroup(userID, threadID);
+await client.api.sendTypingIndicator(true, threadID);
+```
+
+New capabilities that close the gaps older bots worked around:
+
+| Method | What it really does | Verification |
+|---|---|---|
+| `editMessage(text, messageID)` | LightSpeed `edit_message` (label `742`), awaits Facebook's ack | Mock-tested; needs `listen()` |
+| `setBio(bio)` (+ `updateBio`, `setProfileBio`) | `ProfileCometSetBioMutation`, 101-char cap, read-back reported as `verified` | Mock-tested |
+| `setPostReaction(postID, reaction)` | `CometUFIFeedbackReactMutation` via `groups.react` | Mock-tested |
+| `createPost({ body, groupID, baseState, url })` | Group: live-pattern composer. Timeline: unverified payload that throws instead of faking success | Mock-tested; timeline unverified |
+| `getUserID(name)` | Typeahead user search → first numeric ID | Mock-tested |
+
+Not aliased on purpose — `setActiveStatus` (needs the gateway websocket),
+`sendFriendRequest` / `respondFriendRequest` (no reachable web endpoint): the
+method stays absent so a bot reports "unsupported" instead of failing midway.
+
+Full mapping, the audit of the KaishaBotV3 command set and the six-line adapter
+change that bot needs: [docs/bot-compatibility.md](docs/bot-compatibility.md).
 
 ---
 
