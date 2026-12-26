@@ -96,7 +96,7 @@ const OPERATIONS = Object.freeze({
   // Timeline posting and the profile bio mutation. The friendly names are the
   // ones Facebook's own bundles send; the doc IDs come from public FCA/OpenAPI
   // references that were captured from live clients. They are exercised against
-  // mocks only in this project (see docs/automation-matrix.md), and a stale ID
+  // mocks only in this project (see docs/facebook-capabilities.md), and a stale ID
   // surfaces as a GraphQL error instead of a fabricated success.
   createProfilePost:    { friendlyName: 'ComposerStoryCreateMutation', docID: '25879074401770690' },
   setProfileBio:        { friendlyName: 'ProfileCometSetBioMutation', docID: '2725043627607610' },
