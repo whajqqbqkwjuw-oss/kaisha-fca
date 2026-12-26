@@ -218,8 +218,9 @@ function parseUploadBody(raw) {
 /**
  * Locates the metadata object in an upload response.
  *
- * Facebook has returned `{payload:{metadata:[{…}]}}`, `{payload:{metadata:{…}}}`
- * and `{payload:{attachments:[{…}]}}` across surfaces, so all three are read.
+ * Facebook has returned `{payload:{metadata:[{…}]}}`,
+ * `{payload:{metadata:{"0":{…}}}}`, `{payload:{metadata:{…}}}` and
+ * `{payload:{attachments:[{…}]}}` across surfaces, so all of them are read.
  *
  * @param {object} parsed
  * @returns {object|null}
@@ -229,9 +230,12 @@ function findUploadMetadata(parsed) {
   if (!payload || typeof payload !== 'object') return null;
 
   const metadata = payload.metadata ?? payload.attachments ?? payload.files;
-  if (Array.isArray(metadata)) return metadata[0] && typeof metadata[0] === 'object' ? metadata[0] : null;
-  if (metadata && typeof metadata === 'object') return metadata;
-  return null;
+  if (!metadata || typeof metadata !== 'object') return null;
+
+  // Arrays and index-keyed objects both keep the single upload under "0".
+  const isIndexed = Array.isArray(metadata) || Object.prototype.hasOwnProperty.call(metadata, '0');
+  const entry = isIndexed ? metadata[0] : metadata;
+  return entry && typeof entry === 'object' ? entry : null;
 }
 
 /**
