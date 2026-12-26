@@ -20,6 +20,7 @@ const { loginWithCredentials, loginWithAppState } = require('./login');
 const { createMqttManager } = require('./mqtt');
 const { createE2EEAdapter } = require('./e2ee/adapter');
 const { createAPI } = require('./api');
+const { applyCompatibilityLayer } = require('./compat');
 const { createMediaPipeline } = require('./media');
 const mediaMime = require('./media/mime');
 const mediaDetect = require('./media/detect');
@@ -200,6 +201,15 @@ async function login(credentials, configOverrides = {}) {
   };
 
   const api = pluginSystem.wrapAPI(rawAPI);
+
+  // Bot-framework compatibility surface (GoatBot/ws3-fca call styles): dual
+  // `sendMessage` signatures, optional trailing callbacks and the familiar
+  // method aliases. It only reshapes calls/results of the methods above.
+  applyCompatibilityLayer(api, {
+    events: emitter,
+    logger: logger.child('Compat'),
+    getUserID: () => (session.data && session.data.userID ? String(session.data.userID) : null),
+  });
 
   // The media pipeline is built on first access (it owns a temp directory), so
   // it is forwarded with a getter rather than copied into the wrapped API.
@@ -575,7 +585,12 @@ async function login(credentials, configOverrides = {}) {
         logger.warn(`automation: shutdown failed: ${err.message}`);
       }
     }
+    // The compatibility layer keeps one message→thread cache listener; drop it
+    // explicitly so it is re-attached below and the listener count stays stable
+    // across reconnect cycles.
+    if (api.__compat && typeof api.__compat.detach === 'function') api.__compat.detach();
     emitter.removeAllListeners();
+    if (api.__compat && typeof api.__compat.attach === 'function') api.__compat.attach();
     // Release media temp files if the pipeline was used; never creates it.
     Promise.resolve()
       .then(() => rawAPI.disposeMedia())
@@ -663,6 +678,8 @@ async function login(credentials, configOverrides = {}) {
 module.exports = {
   // Primary
   login,
+  // Compatibility layer (also applied to every client's api by default)
+  applyCompatibilityLayer,
   // Session
   createSession,
   loadFromAppState,

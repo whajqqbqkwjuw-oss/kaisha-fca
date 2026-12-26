@@ -28,6 +28,8 @@ unverified, and what is deliberately unsupported. It is generated from the code:
 | Stickers | Implemented | `sendSticker(threadID, stickerID)` — stickers are sent by ID, not uploaded |
 | Files (arbitrary documents) | Implemented | `sendDocument`, `sendMedia` |
 | Reactions / remove reaction | Implemented | `reactToMessage`, `removeReaction` |
+| Editing a sent message | Implemented | `editMessage(text, messageID)` — LightSpeed queue `edit_message`, label `742`; needs `listen()`; E2EE threads are refused with a clear error |
+| Profile bio | Unverified | `setBio(bio)` — `ProfileCometSetBioMutation` (`2725043627607610`), 101-char cap, read-back reported as `verified: true/false` |
 | Read receipts, typing indicators | Implemented | `markAsRead`, `markAsUnread`, `startTyping`, `stopTyping` |
 | Thread info, history, participants | Implemented | `fetchThreadInfo`, `fetchMessageHistory`, `fetchThreadParticipants` |
 | Group conversation management | Implemented | Add/remove members, rename, emoji, photo, nickname, admins, leave |
@@ -55,6 +57,15 @@ table and the inline-vs-unverified split. Key points:
 Implemented: info, permissions, rules, members, feed, publishing, editing,
 deleting, pinning, comments (including replies), reactions, join-request
 approval, member removal/blocking, invites, name/description updates.
+
+Posting and reacting by post ID also work outside a group:
+
+| Feature | Status | Notes |
+|---|---|---|
+| Group post | Implemented | `groups.createPost(groupID, message)` |
+| **Timeline post** | **Unverified** | `api.createPost({ body })` → `groups.createTimelinePost()`, `ComposerStoryCreateMutation` (`25879074401770690`); the composer payload is derived from the group one and throws instead of claiming success when Facebook returns no story URL |
+| Post reaction (any post ID) | Unverified | `api.setPostReaction(postID, 'LOVE')` → `groups.react()`; reaction IDs come from `groups.REACTIONS` |
+| Photo/video attachment on a post | **Unsupported** | The composer photo-upload flow is not verified here, so `createPost` rejects attachments instead of dropping them |
 
 Unsupported and why — see [docs/groups.md](groups.md#not-supported-and-why):
 moderator and admin assignment, ban list, unban, comment locking, reported-post
@@ -117,6 +128,17 @@ guaranteed and is never claimed.
 
 Account automations only observe and report; none of them bypasses checkpoints,
 two-factor challenges or any other authentication protection.
+
+## Bot framework compatibility
+
+`client.api` also answers to the calling conventions used by GoatBot v2 /
+ws3-fca style bot code (`sendMessage(payload, threadID, cb, replyTo)`,
+`getThreadInfo`, `getUserInfo`, `setMessageReaction`, `changeNickname`,
+`addUserToGroup`, …). The wrappers only reshape arguments and results of the
+native methods, add optional callback support, and forward every error to both
+the promise and the callback. See
+[docs/bot-compatibility.md](bot-compatibility.md) for the full mapping and the
+KaishaBotV3 command audit.
 
 ## Why not the Graph API for everything?
 

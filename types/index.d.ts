@@ -665,6 +665,10 @@ export interface GroupsAPI {
   blockMember(groupID: string, userID: string, options?: { deletePosts?: boolean; deleteComments?: boolean; verifyPermissions?: boolean }): Promise<{ groupID: string; userID: string; blocked: boolean; permissionVerified: boolean }>;
   invite(groupID: string, userIDs: string | string[], options?: { verifyPermissions?: boolean }): Promise<{ groupID: string; invited: string[]; permissionVerified: boolean }>;
   updateInfo(groupID: string, settings: { name?: string; description?: string }, options?: { verifyPermissions?: boolean }): Promise<{ groupID: string; name: string | null; description: string | null; permissionVerified: boolean }>;
+  /** Publishes a text post to the logged-in account's timeline (see docs/capabilities.md). */
+  createTimelinePost(message: string, options?: { baseState?: 1 | 2 | 3 }): Promise<{ postID: string | null; body: string; url: string | null; confirmed: boolean }>;
+  /** Updates the account bio (`ProfileCometSetBioMutation`); max 101 characters. */
+  setBio(bio: string): Promise<{ bio: string; confirmed: boolean }>;
   unsupported(operation: string): never;
   readonly UNSUPPORTED: Readonly<Record<string, { reason: string; alternatives: string[] }>>;
 }
@@ -689,12 +693,96 @@ export interface StoriesCapability {
   readonly UNSUPPORTED: Readonly<Record<string, { reason: string; partial?: string }>>;
 }
 
+/** Thread info as returned by the bot-compatible `getThreadInfo`. */
+export interface CompatThreadInfo extends ThreadInfo {
+  threadID: string;
+  threadName: string;
+  adminIDs: string[];
+  /** `false` when the participant (admin) list could not be fetched. */
+  adminIDsComplete: boolean;
+}
+
+/** User info as returned by the bot-compatible `getUserInfo`. */
+export interface CompatUserInfo extends UserInfo {
+  firstName: string;
+  thumbSrc: string;
+}
+
+/**
+ * GoatBot-style message payload accepted by `sendMessage`. Attachment and
+ * sticker sends route to `sendAttachments` / `sendSticker`; `url` is appended to
+ * the text because there is no link-preview (share card) payload.
+ */
+export interface CompatMessagePayload {
+  body?: string;
+  text?: string;
+  attachment?: unknown | unknown[];
+  attachments?: unknown | unknown[];
+  sticker?: string | number;
+  url?: string;
+  mentions?: Record<string, string>;
+  threadID?: string;
+  replyTo?: string;
+  replyMessageID?: string;
+  messageID?: string;
+}
+
 export interface MessengerAPI {
   sendMessage(threadID: string, message: string): Promise<SendResult>;
+  /** Bot-compatible signature: `sendMessage(payload, threadID, callback?, replyTo?)`. */
+  sendMessage(
+    payload: CompatMessagePayload | string,
+    threadID: string,
+    callback?: ((err: Error | null, info: SendResult | null) => void) | string | null,
+    replyTo?: string | null,
+    isGroup?: boolean
+  ): Promise<SendResult | null>;
   sendE2EEMessage(threadID: string, message: string): Promise<SendResult>;
   replyMessage(threadID: string, message: string, replyToMessageID: string): Promise<SendResult>;
   quoteReply(threadID: string, replyToMessageID: string, quoteText: string, replyBody: string): Promise<SendResult>;
+  /** `reactToMessage(messageID, threadID, reaction)` or the `(messageID, reaction)` shorthand. */
   reactToMessage(messageID: string, threadID: string, reaction: string): Promise<void>;
+  reactToMessage(messageID: string, reaction: string): Promise<void>;
+  /**
+   * Edits a message this account sent. Facebook acknowledges the edit over
+   * LightSpeed (label `742`), so `listen()` must have connected first.
+   */
+  editMessage(text: string, messageID: string): Promise<{ messageID: string; text: string; acknowledged: boolean }>;
+  /** Updates the profile bio (max 101 chars) and reports read-back verification honestly. */
+  setBio(bio: string): Promise<{ bio: string; confirmed: boolean; verified: boolean; currentBio: string | null }>;
+  updateBio(bio: string): Promise<{ bio: string; confirmed: boolean; verified: boolean; currentBio: string | null }>;
+  setProfileBio(bio: string): Promise<{ bio: string; confirmed: boolean; verified: boolean; currentBio: string | null }>;
+  /** Reacts to any post by post ID; `null`/`''` removes the reaction. */
+  setPostReaction(postID: string, reaction: string | number | null): Promise<{ postID: string; reaction: string | null; confirmed: boolean }>;
+  /**
+   * Publishes a post and resolves with its URL. Without `groupID` the post
+   * targets the account timeline (unverified payload); attachments are rejected.
+   */
+  createPost(input: { body?: string; url?: string; baseState?: 1 | 2 | 3; groupID?: string; attachment?: unknown }): Promise<string>;
+  /** Looks a user up by name and resolves the first numeric user ID. */
+  getUserID(query: string): Promise<string | null>;
+  /** Session user id (sync, bot-compatible). */
+  getCurrentUserID(callback?: (err: Error | null, userID: string | null) => void): string | null;
+  /** Bot alias of `fetchThreadInfo`, with `threadName` and `adminIDs` added. */
+  getThreadInfo(threadID: string, callback?: (err: Error | null, info: CompatThreadInfo | null) => void): Promise<CompatThreadInfo>;
+  /** Bot alias of `fetchUserInfo`; resolves a map keyed by user ID. */
+  getUserInfo(userID: string | string[], callback?: (err: Error | null, info: Record<string, CompatUserInfo> | null) => void): Promise<Record<string, CompatUserInfo>>;
+  /** Bot alias of `fetchThreadList`. */
+  getThreadList(limit?: number, timestamp?: unknown, tags?: unknown, callback?: (err: Error | null, rows: ThreadListItem[] | null) => void): Promise<ThreadListItem[]>;
+  /** Bot alias of `reactToMessage`; the thread is resolved from observed messages when omitted. */
+  setMessageReaction(emoji: string, messageID: string, threadID?: string, callback?: (err: Error | null, result: unknown) => void): Promise<unknown>;
+  /** Bot alias of `addMembers(userID, [threadID])` argument order. */
+  addUserToGroup(userID: string, threadID: string, callback?: (err: Error | null, result: unknown) => void): Promise<unknown>;
+  /** Bot alias of `removeMember`. */
+  removeUserFromGroup(userID: string, threadID: string, callback?: (err: Error | null, result: unknown) => void): Promise<unknown>;
+  /** Legacy boolean typing signature. */
+  sendTypingIndicator(isTyping: boolean, threadID: string, isGroup?: boolean, callback?: (err: Error | null, result: unknown) => void): Promise<unknown>;
+  /** Alias of `unsendMessage`. */
+  unsend(messageID: string, callback?: (err: Error | null, result: unknown) => void): Promise<void>;
+  /** Alias of `markAsRead`. */
+  markRead(threadID: string, callback?: (err: Error | null, result: unknown) => void): Promise<void>;
+  /** Accepts both `(threadID, userID, nickname)` and the bot order `(nickname, threadID, userID)`. */
+  setNickname(nickname: string, threadID: string, userID: string, callback?: (err: Error | null, result: unknown) => void): Promise<void>;
   removeReaction(messageID: string, threadID: string): Promise<void>;
   unsendMessage(messageID: string): Promise<void>;
   forwardMessage(messageID: string, sourceThreadID: string, destThreadIDs: string[]): Promise<ForwardResult[]>;

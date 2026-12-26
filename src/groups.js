@@ -952,6 +952,130 @@ function createGroupsAPI({ session, httpClient, logger, relay }) {
   }
 
   /**
+   * Publishes a text post to the logged-in account's timeline.
+   *
+   * Uses `ComposerStoryCreateMutation` with the timeline composer flags. The
+   * group composer payload in `createPost` is the one verified against the live
+   * web client; this timeline variant is derived from it and is **not**
+   * live-verified here, so `confirmed` is `false` whenever Facebook returns no
+   * story URL and the caller must treat the post as unconfirmed.
+   *
+   * @param {string} message
+   * @param {object} [options]
+   * @param {number} [options.baseState=1]  1 public, 2 friends, 3 only me
+   * @returns {Promise<{ postID: string|null, body: string, url: string|null, confirmed: boolean }>}
+   */
+  async function createTimelinePost(message, options = {}) {
+    const text = requireText(message, 'message');
+    const actorID = relayClient.userID;
+    if (!actorID) throw new ValidationError('createTimelinePost requires a session with a user ID', { field: 'session' });
+    const baseState = options.baseState == null ? 1 : Number(options.baseState);
+    if (![1, 2, 3].includes(baseState)) {
+      throw new ValidationError('createTimelinePost: baseState must be 1 (public), 2 (friends) or 3 (only me)', { field: 'baseState' });
+    }
+
+    const documents = await relayClient.post('createProfilePost', {
+      input: {
+        composer_entry_point: 'timeline',
+        composer_source_surface: 'timeline',
+        composer_type: 'feed',
+        logging: { composer_session_id: getGUID() },
+        source: 'WWW',
+        message: { ranges: [], text },
+        with_tags_ids: null,
+        inline_activities: [],
+        text_format_preset_id: '0',
+        composed_text: {
+          block_data: ['{}'],
+          block_depths: [0],
+          block_types: [0],
+          blocks: [text],
+          entities: ['[]'],
+          entity_map: '{}',
+          inline_styles: ['[]'],
+        },
+        navigation_data: {
+          attribution_id_v2: attributionID('CometSinglePostDialogRoot.react', 'comet.feed'),
+        },
+        tracking: [null],
+        event_share_metadata: { surface: 'newsfeed' },
+        audience: { privacy: { allow: [], base_state: String(baseState) } },
+        actor_id: actorID,
+        client_mutation_id: relayClient.nextMutationID(),
+      },
+      feedLocation: 'TIMELINE',
+      feedbackSource: 0,
+      focusCommentID: null,
+      gridMediaWidth: null,
+      groupID: null,
+      scale: 1,
+      privacySelectorRenderLocation: 'COMET_STREAM',
+      checkPhotosToReelsUpsellEligibility: false,
+      referringStoryRenderLocation: null,
+      renderLocation: 'timeline',
+      useDefaultActor: false,
+      inviteShortLinkKey: null,
+      isFeed: true,
+      isFundraiser: false,
+      isFunFactPost: false,
+      isGroup: false,
+      isEvent: false,
+      isTimeline: true,
+      isSocialLearning: false,
+      isPageNewsFeed: false,
+      isProfileReviews: false,
+      isWorkSharedDraft: false,
+    });
+
+    const storyCreate = findByKey(documents, 'story_create');
+    const story = (storyCreate && storyCreate.story) || {};
+    let postID = (storyCreate && storyCreate.post_id) || story.legacy_story_hideable_id || null;
+    if (!postID && story.url) {
+      const match = /\/posts\/(\d+)/.exec(story.url) || /\/permalink\/(\d+)/.exec(story.url);
+      if (match) postID = match[1];
+    }
+
+    return {
+      postID: postID ? String(postID) : null,
+      body: text,
+      url: story.url ? String(story.url) : null,
+      confirmed: Boolean(story.url),
+    };
+  }
+
+  /**
+   * Updates the logged-in account's profile bio.
+   *
+   * @param {string} bio  Up to 101 characters; an empty string clears it.
+   * @returns {Promise<{ bio: string, confirmed: boolean }>}
+   */
+  async function setBio(bio) {
+    if (typeof bio !== 'string') {
+      throw new ValidationError('setBio: bio must be a string', { field: 'bio' });
+    }
+    const text = bio.trim();
+    if (text.length > 101) {
+      throw new ValidationError('setBio: a Facebook bio is limited to 101 characters', { field: 'bio' });
+    }
+    const actorID = relayClient.userID;
+    if (!actorID) throw new ValidationError('setBio requires a session with a user ID', { field: 'session' });
+
+    await relayClient.post('setProfileBio', {
+      input: {
+        bio: text,
+        publish_bio_feed_story: false,
+        actor_id: actorID,
+        client_mutation_id: relayClient.nextMutationID(),
+      },
+      hasProfileTileViewID: false,
+      profileTileViewID: null,
+      scale: 1,
+    });
+
+    return { bio: text, confirmed: true };
+  }
+
+  /**
    * Lists the people who reacted to a post.
    *
    * @param {string} postID
@@ -1274,6 +1398,8 @@ function createGroupsAPI({ session, httpClient, logger, relay }) {
     deleteComment,
     react,
     reactions,
+    createTimelinePost,
+    setBio,
     approveJoinRequest,
     declineJoinRequest,
     removeMember,

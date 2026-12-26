@@ -687,3 +687,52 @@ test('an empty GraphQL payload surfaces as an error rather than success', async 
     (err) => err instanceof GraphQLRequestError && /empty payload/.test(err.message),
   );
 });
+
+// ─── profile bio and timeline posts ──────────────────────────────────────────
+
+test('setBio() sends the bio mutation, enforces 101 characters and never claims verification', async () => {
+  const relay = fakeRelay();
+  const groups = makeGroups(relay);
+
+  const result = await groups.setBio('  Kalibo · building bots  ');
+  assert.deepEqual(result, { bio: 'Kalibo · building bots', confirmed: true });
+  assert.equal(relay.calls[0].name, 'setProfileBio');
+  assert.equal(relay.calls[0].variables.input.bio, 'Kalibo · building bots');
+  assert.equal(relay.calls[0].variables.input.publish_bio_feed_story, false);
+  assert.equal(relay.calls[0].variables.input.actor_id, '100000000000001');
+
+  await assert.rejects(groups.setBio('x'.repeat(102)), /101 characters/);
+  await assert.rejects(groups.setBio(null), /must be a string/);
+});
+
+test('createTimelinePost() parses the story, stays unconfirmed without a URL, and validates the audience', async () => {
+  const storyReply = [{
+    data: {
+      story_create: {
+        post_id: '1234567890',
+        story: { url: 'https://www.facebook.com/permalink.php?story_fbid=1234567890&id=1' },
+      },
+    },
+  }];
+  const relay = fakeRelay({ createProfilePost: storyReply });
+  const groups = makeGroups(relay);
+
+  const result = await groups.createTimelinePost('hello timeline', { baseState: 2 });
+  assert.equal(result.postID, '1234567890');
+  assert.equal(result.confirmed, true);
+  assert.match(result.url, /permalink\.php/);
+  assert.equal(relay.calls[0].name, 'createProfilePost');
+  const vars = relay.calls[0].variables;
+  assert.equal(vars.renderLocation, 'timeline');
+  assert.equal(vars.isTimeline, true);
+  assert.equal(vars.isGroup, false);
+  assert.equal(vars.input.composed_text.blocks[0], 'hello timeline');
+  assert.equal(vars.input.audience.privacy.base_state, '2');
+
+  const emptyRelay = fakeRelay({ createProfilePost: [{ data: {} }] });
+  const empty = await makeGroups(emptyRelay).createTimelinePost('nothing', {});
+  assert.deepEqual(empty, { postID: null, body: 'nothing', url: null, confirmed: false });
+
+  await assert.rejects(groups.createTimelinePost(''), /message/);
+  await assert.rejects(groups.createTimelinePost('x', { baseState: 9 }), /baseState/);
+});

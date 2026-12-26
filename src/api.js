@@ -22,6 +22,8 @@ const {
   MediaValidationError,
   DeliveryError,
   ThreadInfoError,
+  ValidationError,
+  NotSupportedError,
 } = require('./errors');
 
 const GRAPH_API_BASE  = 'https://www.facebook.com/api/graphql/';
@@ -47,6 +49,7 @@ const GROUP_LEAVE_URL         = 'https://www.facebook.com/messaging/remove_membe
 const ARCHIVE_URL             = 'https://www.facebook.com/ajax/mercury/change_archived_status.php';
 const MUTE_URL                = 'https://www.facebook.com/ajax/mercury/change_mute_settings.php';
 const THREAD_SEARCH_URL       = 'https://www.facebook.com/ajax/mercury/search_threads.php';
+
 
 /**
  * Builds the shared form-post body that every Messenger API call requires.
@@ -561,14 +564,28 @@ function createAPI(session, httpClient, logger, transportOptions = {}) {
    * @returns {Promise<void>}
    */
   async function reactToMessage(messageID, threadID, reaction) {
-    logger.debug(`Reacting to message ${messageID} with "${reaction}"`);
+    // Accept the (messageID, reaction) shorthand: Facebook keys the reaction by
+    // message ID, and `thread_fbid` is optional in the mutation.
+    let thread = threadID == null ? '' : String(threadID);
+    let target = reaction;
+    if (target === undefined && typeof threadID === 'string' && !/^(\d{5,}|t_\d+)$/.test(threadID)) {
+      target = threadID;
+      thread = '';
+    }
+    if (typeof messageID !== 'string' || messageID.trim() === '') {
+      throw new ValidationError('reactToMessage: messageID must be a non-empty string', { field: 'messageID' });
+    }
 
-    const body = buildFormBody(session, {
-      action:      reaction ? 'ADD_REACTION' : 'REMOVE_REACTION',
+    logger.debug(`Reacting to message ${messageID} with "${target}"`);
+
+    const fields = {
+      action:      target ? 'ADD_REACTION' : 'REMOVE_REACTION',
       message_id:  messageID,
-      thread_fbid: threadID,
-      reaction,
-    });
+      reaction:    target || '',
+    };
+    if (thread) fields.thread_fbid = thread;
+
+    const body = buildFormBody(session, fields);
 
     const res = await httpClient.post(
       'https://www.facebook.com/webgraphql/mutation/?doc_id=1491398900900362',
@@ -2478,6 +2495,173 @@ function createAPI(session, httpClient, logger, transportOptions = {}) {
     return { messageID: match ? match[1] : null };
   }
 
+
+  /**
+   * Edits a message this account already sent.
+   *
+   * Facebook edits through the LightSpeed queue (`label: "742"`), so this needs
+   * an active MQTT connection (`listen()`). The call resolves only when
+   * Facebook acknowledges the edit task; silence is a `DeliveryError`, never a
+   * silent success.
+   *
+   * @param {string} text
+   * @param {string} messageID
+   * @returns {Promise<{ messageID: string, text: string, acknowledged: boolean }>}
+   */
+  async function editMessage(text, messageID) {
+    if (typeof text !== 'string' || text.trim() === '') {
+      throw new ValidationError('editMessage: text must be a non-empty string', { field: 'text' });
+    }
+    if (typeof messageID !== 'string' || messageID.trim() === '') {
+      throw new ValidationError('editMessage: messageID must be a non-empty string', { field: 'messageID' });
+    }
+    if (!lightspeed) {
+      throw new DeliveryError('editMessage requires an MQTT connection; call listen() first', {
+        transport: 'lightspeed',
+        reason: 'not-connected',
+      });
+    }
+    const result = await lightspeed.editMessage({ messageID: messageID.trim(), text });
+    logger.debug(`Message ${messageID} edit acknowledged`);
+    return { messageID: result.messageID, text: result.text, acknowledged: result.acknowledged };
+  }
+
+  /**
+   * Updates the logged-in account's profile bio.
+   *
+   * Sends `ProfileCometSetBioMutation` and then reads the profile back. A
+   * mismatch is reported as `verified: false` rather than a silent success,
+   * because Facebook's profile read may lag or expose an empty bio.
+   *
+   * @param {string} bio  Up to 101 characters; an empty string clears the bio.
+   * @returns {Promise<{ bio: string, confirmed: boolean, verified: boolean, currentBio: string|null }>}
+   */
+  async function setBio(bio) {
+    const result = await groups.setBio(bio);
+    const actorID = session.data && session.data.userID ? String(session.data.userID) : null;
+
+    let currentBio = null;
+    try {
+      const profile = await fetchUserProfile(actorID);
+      currentBio = typeof profile.bio === 'string' ? profile.bio : null;
+    } catch (err) {
+      logger.warn(`setBio: read-back failed (${err.message}); the update is unverified`);
+    }
+
+    return {
+      bio: result.bio,
+      confirmed: result.confirmed,
+      verified: currentBio === result.bio,
+      currentBio,
+    };
+  }
+
+  /**
+   * Reacts to any Facebook post (profile or group) by post ID.
+   *
+   * @param {string} postID
+   * @param {string|number} reaction  Name (`LIKE`, `LOVE`, `CARE`, `HAHA`, `WOW`, `SAD`, `ANGRY`) or Facebook's numeric code; `null`/`0` removes the reaction.
+   * @returns {Promise<{ postID: string, reaction: string|null, confirmed: boolean }>}
+   */
+  async function setPostReaction(postID, reaction) {
+    const id = String(postID == null ? '' : postID).trim();
+    if (!/^\d{5,}$/.test(id)) {
+      throw new ValidationError('setPostReaction: postID must be a numeric Facebook post ID', { field: 'postID' });
+    }
+    // groups.react owns the reaction-ID table and the CometUFIFeedbackReactMutation
+    // payload, and accepts `null` to remove the reaction.
+    return groups.react(id, reaction);
+  }
+
+  /**
+   * Publishes a post, returning the URL Facebook reports for it.
+   *
+   * - With `groupID`, the group composer payload is used (the one this library
+   *   already uses for `groups.createPost`, live-verified in reference clients).
+   * - Without `groupID` the post targets the logged-in account's timeline. That
+   *   composer payload is sent to the same mutation and is **unverified** against
+   *   live Facebook in this project; if Facebook returns no story the call
+   *   throws instead of claiming a post exists.
+   *
+   * Photo attachments need the composer's photo upload flow, which this library
+   * has not verified, so they are rejected instead of silently dropped.
+   *
+   * @param {object} input
+   * @param {string} [input.body='']
+   * @param {string} [input.url]             Public link; appended to the text (a link card is not guaranteed).
+   * @param {number} [input.baseState=1]     1 public, 2 friends, 3 only me.
+   * @param {string} [input.groupID]         Post to this group instead of the timeline.
+   * @param {Array|import('stream').Readable} [input.attachment]
+   * @returns {Promise<string>} URL of the created post.
+   */
+  async function createPost(input = {}) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new ValidationError('createPost: input must be an object', { field: 'input' });
+    }
+    const attachments = input.attachment == null
+      ? []
+      : (Array.isArray(input.attachment) ? input.attachment : [input.attachment]);
+    if (attachments.length > 0) {
+      throw new NotSupportedError('createPost with photo attachments', {
+        reason: 'The composer photo upload flow is not verified in this library; post text only, or post the photo through Messenger.',
+      });
+    }
+
+    const body = typeof input.body === 'string' ? input.body.trim() : '';
+    const url = typeof input.url === 'string' ? input.url.trim() : '';
+    const baseState = input.baseState == null ? 1 : Number(input.baseState);
+    if (![1, 2, 3].includes(baseState)) {
+      throw new ValidationError('createPost: baseState must be 1 (public), 2 (friends) or 3 (only me)', { field: 'baseState' });
+    }
+    const text = url ? (body ? `${body}\n${url}` : url) : body;
+    if (text === '') {
+      throw new ValidationError('createPost: a body or url is required', { field: 'body' });
+    }
+    const actorID = session.data && session.data.userID ? String(session.data.userID) : null;
+    if (!actorID) {
+      throw new ValidationError('createPost requires a session with a user ID', { field: 'session' });
+    }
+
+    const groupID = input.groupID == null ? null : String(input.groupID).trim();
+    if (groupID) {
+      if (!/^\d{5,}$/.test(groupID)) {
+        throw new ValidationError('createPost: groupID must be numeric', { field: 'groupID' });
+      }
+      const result = await groups.createPost(groupID, text);
+      if (!result.url) {
+        throw new DeliveryError(
+          'createPost: Facebook returned no post URL, so the group post is not confirmed',
+          { transport: 'graphql', reason: 'unconfirmed-post' },
+        );
+      }
+      return result.url;
+    }
+
+    const result = await groups.createTimelinePost(text, { baseState });
+    if (!result.url) {
+      throw new DeliveryError(
+        'createPost: Facebook returned no post URL, so the timeline post is not confirmed',
+        { transport: 'graphql', reason: 'unconfirmed-post' },
+      );
+    }
+    return result.url;
+  }
+
+  /**
+   * Looks a user up by name or username and returns the first ID.
+   *
+   * @param {string} query
+   * @returns {Promise<string|null>}
+   */
+  async function getUserID(query) {
+    if (typeof query !== 'string' || query.trim() === '') {
+      throw new ValidationError('getUserID: query must be a non-empty string', { field: 'query' });
+    }
+    const results = await searchUsers(query.trim(), { limit: 5 });
+    const match = results.find((entry) => /^\d{5,}$/.test(String(entry.id)));
+    return match ? String(match.id) : null;
+  }
+
   /**
    * @typedef {object} MessengerAPI
    * @property {function} sendMessage
@@ -2581,6 +2765,11 @@ function createAPI(session, httpClient, logger, transportOptions = {}) {
     uploadMedia,
     sendMedia,
     sendSticker,
+    editMessage,
+    setBio,
+    setPostReaction,
+    createPost,
+    getUserID,
     groups,
     pages,
     stories,
